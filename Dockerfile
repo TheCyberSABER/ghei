@@ -28,13 +28,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
          arm64) GL_ARCH="linux_arm64" ;; \
          *)     echo "Unsupported TARGETARCH: ${ARCH}" && exit 1 ;; \
        esac \
-    && curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_${GL_ARCH}.tar.gz" -o /tmp/gitleaks.tar.gz \
+    && GL_TAR="gitleaks_${GITLEAKS_VERSION}_${GL_ARCH}.tar.gz" \
+    && curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${GL_TAR}" -o "/tmp/${GL_TAR}" \
     && curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o /tmp/checksums.txt \
     && cd /tmp \
-    && grep "gitleaks_${GITLEAKS_VERSION}_${GL_ARCH}.tar.gz" checksums.txt | sha256sum -c - \
-    && tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks \
+    && grep "${GL_TAR}" checksums.txt | sha256sum -c - \
+    && tar -xzf "/tmp/${GL_TAR}" -C /usr/local/bin gitleaks \
     && chmod 0755 /usr/local/bin/gitleaks \
-    && rm -f /tmp/gitleaks.tar.gz /tmp/checksums.txt \
+    && rm -f "/tmp/${GL_TAR}" /tmp/checksums.txt \
     && apt-get purge -y --auto-remove curl \
     && gitleaks version
 
