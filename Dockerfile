@@ -15,10 +15,18 @@ WORKDIR /app
 # Install minimal runtime deps + verified Gitleaks binary, then remove curl
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/* \
-    && case "${TARGETARCH}" in \
-         amd64|"") GL_ARCH="linux_x64" ;; \
-         arm64)    GL_ARCH="linux_arm64" ;; \
-         *)        echo "Unsupported TARGETARCH: ${TARGETARCH}" && exit 1 ;; \
+    && ARCH="${TARGETARCH}" \
+    && if [ -z "${ARCH}" ]; then \
+         case "$(uname -m)" in \
+           x86_64|amd64)  ARCH="amd64" ;; \
+           aarch64|arm64) ARCH="arm64" ;; \
+           *)             echo "Unsupported host arch: $(uname -m)" && exit 1 ;; \
+         esac; \
+       fi \
+    && case "${ARCH}" in \
+         amd64) GL_ARCH="linux_x64" ;; \
+         arm64) GL_ARCH="linux_arm64" ;; \
+         *)     echo "Unsupported TARGETARCH: ${ARCH}" && exit 1 ;; \
        esac \
     && curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_${GL_ARCH}.tar.gz" -o /tmp/gitleaks.tar.gz \
     && curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_checksums.txt" -o /tmp/checksums.txt \
