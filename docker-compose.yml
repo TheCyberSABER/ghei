@@ -1,0 +1,55 @@
+services:
+  ghei:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ghei-app
+    restart: unless-stopped
+    ports:
+      - "${GHEI_BIND_ADDR:-127.0.0.1}:${GHEI_PORT:-8000}:8000"
+    env_file:
+      - .env
+    environment:
+      GHEI_APP_ENV: ${GHEI_APP_ENV:-production}
+      GHEI_HOST: 0.0.0.0
+      GHEI_PORT: 8000
+      GHEI_DATABASE_URL: ${GHEI_DATABASE_URL:-sqlite:////app/data/ghei.db}
+      GHEI_HMAC_SECRET: ${GHEI_HMAC_SECRET:?Set GHEI_HMAC_SECRET in .env}
+      GHEI_SESSION_SECRET: ${GHEI_SESSION_SECRET:?Set GHEI_SESSION_SECRET in .env}
+      GHEI_ENCRYPTION_KEY: ${GHEI_ENCRYPTION_KEY:?Set GHEI_ENCRYPTION_KEY in .env}
+      GHEI_ADMIN_USERNAME: ${GHEI_ADMIN_USERNAME:-admin}
+      GHEI_ADMIN_PASSWORD: ${GHEI_ADMIN_PASSWORD:-}
+      GHEI_ADMIN_PASSWORD_HASH: ${GHEI_ADMIN_PASSWORD_HASH:-}
+    volumes:
+      - ghei_data:/app/data
+      - ./config/rules:/app/config/rules:ro
+    read_only: true
+    tmpfs:
+      - /tmp:noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: ghei-postgres
+    profiles: ["postgres"]
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ghei}
+      POSTGRES_USER: ${POSTGRES_USER:-ghei_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ghei_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ghei_user} -d ${POSTGRES_DB:-ghei}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  ghei_data:
+  ghei_pgdata:

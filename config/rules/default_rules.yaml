@@ -1,0 +1,210 @@
+rules:
+  - rule_id: aws-access-key-id
+    name: AWS Access Key ID
+    category: cloud_credential
+    severity: HIGH
+    pattern: '\b((?:AKIA|ASIA|AROA|AIDA|ANPA|ANVA|APKA)[0-9A-Z]{16})\b'
+    capture_group: 1
+    min_entropy: 3.0
+    keywords: [aws, access_key, iam, amazon, s3]
+    description: Matches AWS IAM or STS access key identifiers.
+
+  - rule_id: aws-secret-access-key
+    name: AWS Secret Access Key Assignment
+    category: cloud_credential
+    severity: CRITICAL
+    pattern: '(?i)(?:aws_secret_access_key|aws_secret_key|secret_access_key)\s*[:=]\s*["'']?([A-Za-z0-9/+=]{40})["'']?'
+    capture_group: 1
+    min_entropy: 4.0
+    keywords: [aws, secret, access_key]
+    description: Matches explicit AWS secret access key assignments.
+
+  - rule_id: gcp-api-key
+    name: Google Cloud API Key
+    category: cloud_credential
+    severity: HIGH
+    pattern: '\b(AIza[0-9A-Za-z\-_]{35})\b'
+    capture_group: 1
+    min_entropy: 3.8
+    keywords: [google, gcp, firebase, maps, api_key]
+    description: Matches Google Cloud / Firebase API key pattern.
+
+  - rule_id: gcp-service-account-private-key
+    name: GCP Service Account JSON Private Key
+    category: cloud_credential
+    severity: CRITICAL
+    pattern: '"private_key"\s*:\s*"(-----BEGIN (?:RSA )?PRIVATE KEY-----[^"]+)"'
+    capture_group: 1
+    min_entropy: 4.0
+    keywords: [service_account, private_key_id, client_email]
+    description: Matches private key material embedded inside GCP service account JSON files.
+
+  - rule_id: github-personal-access-token
+    name: GitHub Token (PAT / OAuth / App)
+    category: access_token
+    severity: CRITICAL
+    pattern: '\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,82})\b'
+    capture_group: 1
+    min_entropy: 3.8
+    keywords: [github, token, pat, auth]
+    description: Matches modern prefixed GitHub personal access and app tokens.
+
+  - rule_id: gitlab-personal-access-token
+    name: GitLab Personal Access Token
+    category: access_token
+    severity: HIGH
+    pattern: '\b(glpat-[A-Za-z0-9\-_]{20,64})\b'
+    capture_group: 1
+    min_entropy: 3.6
+    keywords: [gitlab, token, pat]
+    description: Matches GitLab personal access token prefix.
+
+  - rule_id: slack-bot-or-user-token
+    name: Slack API Token
+    category: access_token
+    severity: HIGH
+    pattern: '\b(xox[baprs]-[0-9]{10,13}-[0-9]{10,13}-[A-Za-z0-9]{24,32})\b'
+    capture_group: 1
+    min_entropy: 3.5
+    keywords: [slack, token, bot]
+    description: Matches Slack bot, user, app, or refresh tokens.
+
+  - rule_id: slack-webhook-url
+    name: Slack Incoming Webhook URL
+    category: webhook_secret
+    severity: HIGH
+    pattern: '(https://hooks\.slack\.com/services/T[A-Z0-9]{8,}/B[A-Z0-9]{8,}/[A-Za-z0-9]{20,})'
+    capture_group: 1
+    min_entropy: 3.5
+    keywords: [slack, webhook]
+    description: Matches Slack incoming webhook endpoint URLs.
+
+  - rule_id: discord-webhook-url
+    name: Discord Webhook URL
+    category: webhook_secret
+    severity: MEDIUM
+    pattern: '(https://(?:discord|discordapp)\.com/api/webhooks/[0-9]{17,20}/[A-Za-z0-9_\-]{60,72})'
+    capture_group: 1
+    min_entropy: 3.8
+    keywords: [discord, webhook]
+    description: Matches Discord webhook endpoint URLs containing bearer token path.
+
+  - rule_id: telegram-bot-token
+    name: Telegram Bot API Token
+    category: access_token
+    severity: HIGH
+    pattern: '\b([0-9]{8,10}:AA[A-Za-z0-9_\-]{33})\b'
+    capture_group: 1
+    min_entropy: 3.8
+    keywords: [telegram, bot, token]
+    description: Matches Telegram BotFather API token format.
+
+  - rule_id: stripe-secret-key
+    name: Stripe Live/Restricted API Key
+    category: api_key
+    severity: CRITICAL
+    pattern: '\b((?:sk|rk)_live_[0-9A-Za-z]{24,99})\b'
+    capture_group: 1
+    min_entropy: 3.6
+    keywords: [stripe, billing, payment]
+    description: Matches Stripe live secret or restricted API keys.
+
+  - rule_id: sendgrid-api-key
+    name: SendGrid API Key
+    category: api_key
+    severity: HIGH
+    pattern: '\b(SG\.[A-Za-z0-9_\-]{16,32}\.[A-Za-z0-9_\-]{20,64})\b'
+    capture_group: 1
+    min_entropy: 3.8
+    keywords: [sendgrid, mail, smtp]
+    description: Matches SendGrid API keys.
+
+  - rule_id: npm-access-token
+    name: npm Registry Access Token
+    category: access_token
+    severity: HIGH
+    pattern: '\b(npm_[A-Za-z0-9]{36})\b'
+    capture_group: 1
+    min_entropy: 3.6
+    keywords: [npm, registry, _authToken]
+    description: Matches npm granular or classic access tokens.
+
+  - rule_id: pypi-api-token
+    name: PyPI Upload API Token
+    category: api_key
+    severity: HIGH
+    pattern: '\b(pypi-AgEIcHlwaS5vcmc[A-Za-z0-9\-_]{50,})\b'
+    capture_group: 1
+    min_entropy: 4.0
+    keywords: [pypi, twine, upload]
+    description: Matches PyPI macaroon API tokens.
+
+  - rule_id: private-key-pem-header
+    name: Asymmetric Private Key Block
+    category: private_key
+    severity: CRITICAL
+    pattern: '(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----(?:[\s\S]{16,4096}?-----END (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----)?)'
+    capture_group: 1
+    min_entropy: 3.5
+    keywords: [private, key, pem, ssh]
+    description: Matches PEM/OpenSSH/PGP private key headers and blocks.
+
+  - rule_id: database-connection-uri
+    name: Database Connection String with Credentials
+    category: database_uri
+    severity: HIGH
+    pattern: '\b((?:postgres(?:ql)?(?:\+\w+)?|mysql(?:\+\w+)?|mongodb(?:\+srv)?|redis|rediss|amqp|amqps|mssql(?:\+\w+)?)://[^:\s/@"'']+?:([^@\s/"'']{6,})@[^/\s"'']+)'
+    capture_group: 1
+    min_entropy: 3.0
+    keywords: [database_url, dsn, connection, postgres, mysql, mongodb, redis]
+    description: Matches database connection URIs embedding inline username and password.
+
+  - rule_id: azure-storage-connection-string
+    name: Azure Storage Connection String
+    category: cloud_credential
+    severity: CRITICAL
+    pattern: '(DefaultEndpointsProtocol=https?;AccountName=[^;]+;AccountKey=([A-Za-z0-9+/=]{40,90});?)'
+    capture_group: 1
+    min_entropy: 4.0
+    keywords: [azure, storage, accountkey]
+    description: Matches Azure Storage account key connection strings.
+
+  - rule_id: generic-jwt-token
+    name: Hardcoded JWT Credential
+    category: auth_secret
+    severity: MEDIUM
+    pattern: '\b(eyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{16,})\b'
+    capture_group: 1
+    min_entropy: 4.0
+    keywords: [jwt, bearer, authorization, token]
+    description: Matches hardcoded JSON Web Tokens in source or configuration files.
+
+  - rule_id: generic-secret-assignment
+    name: Hardcoded Secret or Auth Key Assignment
+    category: auth_secret
+    severity: MEDIUM
+    pattern: '(?i)\b(?:api_?key|secret_?key|client_?secret|signing_?secret|jwt_?secret|session_?secret|webhook_?secret|auth_?token|access_?token|encryption_?key)\b\s*[:=]\s*["'']([A-Za-z0-9+/=_\-!@#$%^&*]{16,128})["'']'
+    capture_group: 1
+    min_entropy: 3.7
+    keywords: [secret, token, api_key, auth]
+    description: Matches high-entropy secret assignments near authentication keywords.
+
+  - rule_id: generic-password-assignment
+    name: Hardcoded Password Assignment
+    category: password
+    severity: MEDIUM
+    pattern: '(?i)\b(?:db_?pass(?:word)?|admin_?pass(?:word)?|root_?pass(?:word)?|smtp_?pass(?:word)?|password|passwd)\b\s*[:=]\s*["'']([^\s"'']{10,96})["'']'
+    capture_group: 1
+    min_entropy: 3.3
+    keywords: [password, passwd, db_pass]
+    description: Matches explicit hardcoded password assignments with non-trivial length.
+
+  - rule_id: webhook-signing-secret
+    name: Webhook Signing Secret Assignment
+    category: webhook_secret
+    severity: HIGH
+    pattern: '(?i)\b(?:stripe_webhook_secret|github_webhook_secret|webhook_signing_secret)\b\s*[:=]\s*["'']?(whsec_[A-Za-z0-9]{24,}|[A-Za-z0-9+/=_\-]{24,})["'']?'
+    capture_group: 1
+    min_entropy: 3.7
+    keywords: [webhook, whsec, signing]
+    description: Matches webhook HMAC verification secrets such as Stripe whsec_ tokens.

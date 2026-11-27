@@ -1,0 +1,21 @@
+title = "GHEI Gitleaks Supplemental Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Global false-positive exclusions for synthetic placeholders and lockfiles"
+paths = [
+  '''package-lock\.json$''',
+  '''yarn\.lock$''',
+  '''pnpm-lock\.yaml$''',
+  '''poetry\.lock$''',
+  '''Cargo\.lock$''',
+  '''go\.sum$''',
+]
+regexes = [
+  '''AKIAIOSFODNN7EXAMPLE''',
+  '''wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY''',
+  '''(?i)(changeme|your[_-]?(api|secret|token|key)|placeholder|example[_-]?(key|token|secret)|dummy[_-]?secret)''',
+  '''\$\{[A-Z0-9_]+\}''',
+]

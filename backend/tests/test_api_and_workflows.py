@@ -1,0 +1,435 @@
+"""End-to-end API, security, scan, deduplication, notification, and export tests."""
+
+from __future__ import annotations
+
+import base64
+import csv
+import io
+import json
+
+import httpx
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from app.core.security import rate_limiter
+from app.database.session import get_session_factory
+from app.models.entities import AppSetting, Finding
+
+
+def _b64(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _build_mock_github_transport(
+    *,
+    env_secret_ghp: str,
+    commit_secret_stripe: str,
+    include_env_file: bool = True,
+    is_private_repo: bool = False,
+) -> httpx.MockTransport:
+    env_content = (
+        f"APP_ENV=production\n"
+        f"GITHUB_DEPLOY_TOKEN={env_secret_ghp}\n"
+    )
+    readme_content = "Example config: AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/rate_limit":
+            return httpx.Response(
+                200,
+                json={"resources": {"core": {"remaining": 4999, "limit": 5000}, "search": {"remaining": 29}, "code_search": {"remaining": 10}}},
+            )
+        if path == "/user":
+            return httpx.Response(200, json={"login": "ghei-bot"})
+        if path == "/search/code":
+            if "Authorization" not in request.headers:
+                return httpx.Response(401, json={"message": "Requires authentication"})
+            return httpx.Response(
+                200,
+                json={
+                    "total_count": 1,
+                    "items": [
+                        {
+                            "path": ".env.prod",
+                            "sha": "abc123sha",
+                            "repository": {
+                                "full_name": "acme-sec/global-hit",
+                                "html_url": "https://github.com/acme-sec/global-hit",
+                                "default_branch": "main",
+                                "private": False,
+                            },
+                        }
+                    ],
+                },
+            )
+        if path == "/repos/acme-sec/demo-app":
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": "acme-sec/demo-app",
+                    "html_url": "https://github.com/acme-sec/demo-app",
+                    "default_branch": "main",
+                    "private": is_private_repo,
+                },
+            )
+        if path == "/repos/acme-sec/demo-app/git/trees/main":
+            tree = [{"type": "blob", "path": "docs/README.md", "size": len(readme_content)}]
+            if include_env_file:
+                tree.append({"type": "blob", "path": "config/.env", "size": len(env_content)})
+            return httpx.Response(200, json={"tree": tree})
+        if path == "/repos/acme-sec/demo-app/contents/config/.env" and include_env_file:
+            return httpx.Response(
+                200,
+                json={"type": "file", "encoding": "base64", "size": len(env_content), "content": _b64(env_content)},
+            )
+        if path == "/repos/acme-sec/demo-app/contents/docs/README.md":
+            return httpx.Response(
+                200,
+                json={"type": "file", "encoding": "base64", "size": len(readme_content), "content": _b64(readme_content)},
+            )
+        if path == "/repos/acme-sec/global-hit/contents/.env.prod":
+            return httpx.Response(
+                200,
+                json={"type": "file", "encoding": "base64", "size": len(env_content), "content": _b64(env_content)},
+            )
+        if path == "/repos/acme-sec/demo-app/commits":
+            return httpx.Response(200, json=[{"sha": "commitsha1111"}])
+        if path == "/repos/acme-sec/demo-app/commits/commitsha1111":
+            return httpx.Response(
+                200,
+                json={
+                    "sha": "commitsha1111",
+                    "commit": {"author": {"name": "dev-user"}},
+                    "files": [
+                        {
+                            "filename": "billing/client.py",
+                            "patch": f"@@ -1,1 +1,2 @@\n+STRIPE_SECRET_KEY = \"{commit_secret_stripe}\"\n",
+                        }
+                    ],
+                },
+            )
+        if path == "/graphql":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "repository": {
+                            "url": "https://github.com/acme-sec/demo-app",
+                            "isPrivate": is_private_repo,
+                            "securityPolicyUrl": "https://github.com/acme-sec/demo-app/security/policy",
+                            "owner": {"login": "acme-sec", "url": "https://github.com/acme-sec"},
+                        }
+                    }
+                },
+            )
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    return httpx.MockTransport(handler)
+
+
+def test_health_dashboard_and_security_headers(client: TestClient):
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+    assert health.json()["database"] == "ok"
+    assert health.headers["X-Content-Type-Options"] == "nosniff"
+    assert health.headers["X-Frame-Options"] == "DENY"
+    assert health.headers["Cache-Control"] == "no-store"
+
+    # Dashboard static assets load
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    assert "GitHub Exposure Intelligence" in index_resp.text
+    assert client.get("/css/styles.css").status_code == 200
+    assert client.get("/js/app.js").status_code == 200
+
+    # Protected APIs reject anonymous requests
+    assert client.get("/api/findings").status_code == 401
+    assert client.get("/api/targets").status_code == 401
+    assert client.get("/api/settings").status_code == 401
+
+
+def test_cookie_csrf_and_login_rate_limit(client: TestClient):
+    # Bad login rejected
+    bad = client.post("/api/auth/login", json={"username": "admin", "password": "wrong-password"})
+    assert bad.status_code == 401
+
+    # Valid login sets HttpOnly cookie and returns CSRF token
+    ok = client.post("/api/auth/login", json={"username": "admin", "password": "TestAdminPass!2026"})
+    assert ok.status_code == 200
+    csrf = ok.json()["csrf_token"]
+    assert "ghei_session" in client.cookies
+
+    # Cookie-authenticated POST without CSRF token must fail with 403
+    no_csrf = client.post("/api/targets", json={"target_type": "repo", "identifier": "acme/repo1"})
+    assert no_csrf.status_code == 403
+
+    # Cookie-authenticated POST with valid CSRF token succeeds
+    with_csrf = client.post(
+        "/api/targets",
+        headers={"X-CSRF-Token": csrf},
+        json={"target_type": "repo", "identifier": "acme/repo1"},
+    )
+    assert with_csrf.status_code == 201
+
+    # Login rate limiter enforces 429 when burst exceeds auth_rate_limit_per_minute (50 in test settings)
+    rate_limiter.reset()
+    for _ in range(50):
+        client.post("/api/auth/login", json={"username": "admin", "password": "wrong-password"})
+    throttled = client.post("/api/auth/login", json={"username": "admin", "password": "wrong-password"})
+    assert throttled.status_code == 429
+
+
+def test_targeted_scan_deduplication_redaction_notifications_and_exports(client: TestClient, auth_headers: dict[str, str]):
+    synth_ghp = "ghp_" + "SyntheticEnvToken99887766554433221100"
+    synth_stripe = "sk_live_" + "SyntheticCommitStripeKey1234567890"
+    synth_gh_pat = "ghp_" + "SyntheticConfiguredGitHubPat1234567890"
+    synth_tg_token = "998877665:AA" + "SyntheticTelegramBotToken1234567890"
+    synth_discord_hook = "https://discord.com/api/webhooks/123456789012345678/SyntheticDiscordWebhookTokenValueABCDEFG12345678901234567890"
+
+    sent_notifications: list[tuple[str, dict]] = []
+
+    def notify_handler(request: httpx.Request) -> httpx.Response:
+        sent_notifications.append((str(request.url), json.loads(request.content.decode("utf-8"))))
+        return httpx.Response(200, json={"ok": True})
+
+    client.app.state.github_transport = _build_mock_github_transport(
+        env_secret_ghp=synth_ghp,
+        commit_secret_stripe=synth_stripe,
+        include_env_file=True,
+        is_private_repo=False,
+    )
+    client.app.state.notification_transport = httpx.MockTransport(notify_handler)
+
+    # Configure encrypted secrets via Settings API & verify masking
+    put_resp = client.put(
+        "/api/settings",
+        headers=auth_headers,
+        json={
+            "github_token": synth_gh_pat,
+            "telegram_bot_token": synth_tg_token,
+            "telegram_chat_id": "-100999888777",
+            "discord_webhook_url": synth_discord_hook,
+            "notify_min_severity": "HIGH",
+        },
+    )
+    assert put_resp.status_code == 200
+    masked = put_resp.json()
+    assert masked["github_token_configured"] is True
+    assert synth_gh_pat not in json.dumps(masked)
+    assert synth_tg_token not in json.dumps(masked)
+    assert synth_discord_hook not in json.dumps(masked)
+
+    # Verify DB stores encrypted values, not plaintext tokens
+    with get_session_factory()() as db:
+        gh_row = db.get(AppSetting, "github_token")
+        assert gh_row is not None
+        assert gh_row.encrypted_value
+        assert synth_gh_pat not in gh_row.encrypted_value
+
+    # Test GitHub & synthetic Notification test endpoints
+    gh_test = client.post("/api/settings/github/test", headers=auth_headers)
+    assert gh_test.status_code == 200 and gh_test.json()["ok"] is True
+    notif_test = client.post("/api/settings/notifications/test", headers=auth_headers)
+    assert notif_test.status_code == 200
+    assert notif_test.json()["telegram"]["sent"] is True
+    assert notif_test.json()["discord"]["sent"] is True
+    sent_notifications.clear()
+
+    # Add target and run Targeted Scan #1
+    tgt_resp = client.post(
+        "/api/targets",
+        headers=auth_headers,
+        json={"target_type": "repo", "identifier": "acme-sec/demo-app"},
+    )
+    assert tgt_resp.status_code == 201
+    target_id = tgt_resp.json()["id"]
+
+    scan1 = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={"target_ids": [target_id], "scan_commits": True},
+    )
+    assert scan1.status_code == 202
+    scan1_id = scan1.json()["id"]
+
+    scan1_detail = client.get(f"/api/scans/{scan1_id}", headers=auth_headers).json()
+    assert scan1_detail["status"] == "completed"
+    assert scan1_detail["findings_new"] == 2
+    assert scan1_detail["files_scanned"] >= 1
+    assert scan1_detail["commits_scanned"] == 1
+
+    # Verify notifications sent and contain NO raw secrets
+    assert len(sent_notifications) >= 2
+    serialized_notifs = json.dumps(sent_notifications)
+    assert synth_ghp not in serialized_notifs
+    assert synth_stripe not in serialized_notifs
+    assert "Responsible Disclosure" in serialized_notifs
+
+    # Verify findings list, redaction, and no placeholder from docs/README.md
+    findings_resp = client.get("/api/findings", headers=auth_headers)
+    assert findings_resp.status_code == 200
+    findings_data = findings_resp.json()
+    assert findings_data["total"] == 2
+    assert synth_ghp not in findings_resp.text
+    assert synth_stripe not in findings_resp.text
+
+    # Verify database rows contain NO raw secrets
+    with get_session_factory()() as db:
+        db_findings = db.scalars(select(Finding)).all()
+        assert len(db_findings) == 2
+        for f in db_findings:
+            assert synth_ghp not in f.redacted_preview
+            assert synth_ghp not in f.redacted_context
+            assert synth_stripe not in f.redacted_preview
+            assert synth_stripe not in f.redacted_context
+
+    # Run Targeted Scan #2 with .env removed -> findings must NOT be deleted, and commit/existing findings deduplicate
+    client.app.state.github_transport = _build_mock_github_transport(
+        env_secret_ghp=synth_ghp,
+        commit_secret_stripe=synth_stripe,
+        include_env_file=False,
+        is_private_repo=False,
+    )
+    scan2 = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={"target_ids": [target_id], "scan_commits": True},
+    )
+    assert scan2.status_code == 202
+    scan2_detail = client.get(f"/api/scans/{scan2.json()['id']}", headers=auth_headers).json()
+    assert scan2_detail["status"] == "completed"
+    assert scan2_detail["findings_new"] == 0
+    # Checkpoint prevents re-scanning already scanned commitsha1111, AND existing findings are never deleted!
+    assert client.get("/api/findings", headers=auth_headers).json()["total"] == 2
+
+    # Test triage update + CSV formula injection protection + JSON/CSV export
+    first_id = findings_data["items"][0]["id"]
+    patch_resp = client.patch(
+        f"/api/findings/{first_id}",
+        headers=auth_headers,
+        json={"status": "acknowledged", "resolution_note": "=HYPERLINK(\"http://evil\", \"Reviewed\")"},
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["status"] == "acknowledged"
+
+    csv_resp = client.get("/api/reports/export?format=csv", headers=auth_headers)
+    assert csv_resp.status_code == 200
+    assert synth_ghp not in csv_resp.text
+    assert synth_stripe not in csv_resp.text
+    rows = list(csv.DictReader(io.StringIO(csv_resp.text)))
+    assert len(rows) == 2
+    ack_row = next(r for r in rows if r["id"] == first_id)
+    assert ack_row["resolution_note"].startswith("'=HYPERLINK")
+
+    json_resp = client.get("/api/reports/export?format=json", headers=auth_headers)
+    assert json_resp.status_code == 200
+    assert json_resp.json()["count"] == 2
+    assert synth_ghp not in json_resp.text
+
+    summary_resp = client.get("/api/reports/summary", headers=auth_headers)
+    assert summary_resp.status_code == 200
+    assert summary_resp.json()["total_findings"] == 2
+    assert summary_resp.json()["acknowledged_findings"] == 1
+
+
+def test_private_repo_requires_explicit_authorization_and_global_scan(client: TestClient, auth_headers: dict[str, str]):
+    synth_ghp = "ghp_" + "SyntheticGlobalScanToken11223344556677"
+    client.app.state.github_transport = _build_mock_github_transport(
+        env_secret_ghp=synth_ghp,
+        commit_secret_stripe="sk_live_UnusedHere",
+        include_env_file=True,
+        is_private_repo=True,
+    )
+
+    # Without allow_private=True, private repo scan fails safely
+    scan_denied = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={"ad_hoc_targets": [{"target_type": "repo", "identifier": "acme-sec/demo-app", "allow_private": False}]},
+    )
+    assert scan_denied.status_code == 202
+    denied_detail = client.get(f"/api/scans/{scan_denied.json()['id']}", headers=auth_headers).json()
+    assert denied_detail["status"] == "failed"
+
+    # Global Discovery without GitHub token fails cleanly documenting /search/code auth requirement
+    global_no_auth = client.post(
+        "/api/scans/global",
+        headers=auth_headers,
+        json={"queries": ['filename:.env.prod "GITHUB_DEPLOY_TOKEN"'], "max_files_to_fetch": 5},
+    )
+    assert global_no_auth.status_code == 202
+    assert client.get(f"/api/scans/{global_no_auth.json()['id']}", headers=auth_headers).json()["status"] == "failed"
+
+    # Configure token -> Global Discovery succeeds & Authorized Private Target succeeds
+    client.put("/api/settings", headers=auth_headers, json={"github_token": "ghp_ValidTestToken1234567890abcdef"})
+
+    global_ok = client.post(
+        "/api/scans/global",
+        headers=auth_headers,
+        json={"queries": ['filename:.env.prod "GITHUB_DEPLOY_TOKEN"'], "max_files_to_fetch": 5},
+    )
+    assert global_ok.status_code == 202
+    global_detail = client.get(f"/api/scans/{global_ok.json()['id']}", headers=auth_headers).json()
+    assert global_detail["status"] == "completed"
+    assert global_detail["findings_new"] == 1
+
+    # Running Global Discovery again deduplicates exact same repo+path+fingerprint -> previously_observed
+    global_repeat = client.post(
+        "/api/scans/global",
+        headers=auth_headers,
+        json={"queries": ['filename:.env.prod "GITHUB_DEPLOY_TOKEN"'], "max_files_to_fetch": 5},
+    )
+    repeat_detail = client.get(f"/api/scans/{global_repeat.json()['id']}", headers=auth_headers).json()
+    assert repeat_detail["status"] == "completed"
+    assert repeat_detail["findings_deduplicated"] == 1
+    findings = client.get("/api/findings?status=previously_observed", headers=auth_headers).json()
+    assert findings["total"] == 1
+
+    # Authorized private target succeeds
+    priv_ok = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={
+            "ad_hoc_targets": [
+                {
+                    "target_type": "repo",
+                    "identifier": "acme-sec/demo-app",
+                    "allow_private": True,
+                    "authorization_note": "Authorized internal test",
+                }
+            ]
+        },
+    )
+    assert client.get(f"/api/scans/{priv_ok.json()['id']}", headers=auth_headers).json()["status"] == "completed"
+
+
+def test_custom_rule_and_scan_cancel(client: TestClient, auth_headers: dict[str, str]):
+    rule_resp = client.post(
+        "/api/rules",
+        headers=auth_headers,
+        json={
+            "rule_id": "custom-acme-key",
+            "name": "Acme Internal Key",
+            "category": "api_key",
+            "pattern": r"\b(ACME_[A-Za-z0-9]{20})\b",
+            "severity": "HIGH",
+        },
+    )
+    assert rule_resp.status_code == 201
+    toggle = client.patch("/api/rules/custom-acme-key", headers=auth_headers, json={"enabled": False})
+    assert toggle.status_code == 200 and toggle.json()["enabled"] is False
+
+    # Create a queued scan directly via orchestrator and cancel it
+    from app.core.config import get_settings
+    from app.schemas.scans import GlobalScanRequest
+    from app.services.scan_service import ScanOrchestrator
+
+    with get_session_factory()() as db:
+        s_orch = ScanOrchestrator(session_factory=get_session_factory(), settings=get_settings())
+        scan = s_orch.create_global_scan(db, GlobalScanRequest(queries=["test"]), actor="admin")
+
+    cancel = client.post(f"/api/scans/{scan.id}/cancel", headers=auth_headers)
+    assert cancel.status_code == 200
+    assert cancel.json()["status"] == "cancelled"
