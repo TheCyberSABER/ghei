@@ -39,7 +39,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ghei}
       POSTGRES_USER: ${POSTGRES_USER:-ghei_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
     volumes:
       - ghei_pgdata:/var/lib/postgresql/data
     healthcheck:
