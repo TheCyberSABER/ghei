@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GHEI — GitHub Exposure Intelligence</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <!-- Login Gate -->
+  <div id="login-screen" class="login-screen">
+    <div class="login-card">
+      <div class="brand-lockup">
+        <div class="brand-shield" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 2L4 5v6c0 5.55 3.84 10.74 8 12 4.16-1.26 8-6.45 8-12V5l-8-3z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div>
+          <h1>GitHub Exposure Intelligence</h1>
+          <p class="muted">Defensive Secret Exposure Detection Platform</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="stack-form">
+        <label id="backend-url-field" class="field hidden">
+          <span>Backend API Server URL</span>
+          <input id="login-api-url" type="text" placeholder="https://your-ghei-backend.example" />
+        </label>
+        <label class="field">
+          <span>Operator Username</span>
+          <input id="login-username" type="text" autocomplete="username" required value="admin" />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="login-password" type="password" autocomplete="current-password" required placeholder="Enter operator password" />
+        </label>
+        <div id="login-error" class="alert alert-danger hidden" role="alert"></div>
+        <button type="submit" class="btn btn-primary btn-full">Sign In to SOC Console</button>
+      </form>
+
+      <div class="login-footer muted">
+        Deterministic pattern &amp; entropy engine · No AI/LLM dependencies · Mandatory secret redaction
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Dashboard Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside id="sidebar" class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-header">
+        <div class="brand-mini">
+          <span class="brand-dot"></span>
+          <span>GHEI</span>
+          <span class="tag-pill">SOC</span>
+        </div>
+        <button id="close-sidebar-btn" class="icon-btn mobile-only" type="button" aria-label="Close navigation">✕</button>
+      </div>
+
+      <nav class="nav-links" id="nav-links">
+        <button type="button" class="nav-item active" data-page="overview">Overview</button>
+        <button type="button" class="nav-item" data-page="scans">Scan Center</button>
+        <button type="button" class="nav-item" data-page="findings">Findings</button>
+        <button type="button" class="nav-item" data-page="targets">Targets</button>
+        <button type="button" class="nav-item" data-page="settings">Settings</button>
+        <button type="button" class="nav-item" data-page="reports">Reports</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="operator-badge">
+          <span class="muted">Operator</span>
+          <strong id="operator-name">—</strong>
+        </div>
+        <button id="logout-btn" class="btn btn-ghost btn-sm" type="button">Sign Out</button>
+      </div>
+    </aside>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button id="open-sidebar-btn" class="icon-btn mobile-only" type="button" aria-label="Open navigation">☰</button>
+          <h2 id="page-title">Overview</h2>
+        </div>
+        <div class="topbar-right">
+          <span id="health-pill" class="status-pill status-neutral">Checking status...</span>
+          <button id="refresh-btn" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+        </div>
+      </header>
+
+      <div id="toast-banner" class="toast hidden" role="status"></div>
+
+      <main class="content">
+        <!-- OVERVIEW PAGE -->
+        <section id="page-overview" class="page active">
+          <div class="kpi-grid" id="overview-kpis"></div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>Severity &amp; Category Breakdown</h3>
+              </div>
+              <div id="overview-breakdowns" class="card-body"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>High-Priority Dashboard Alerts</h3>
+              </div>
+              <div id="overview-alerts" class="card-body"></div>
+            </div>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>Recent On-Demand Scans</h3>
+              </div>
+              <div id="overview-recent-scans" class="card-body table-wrap"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Documented GitHub API Limitations</h3>
+              </div>
+              <div id="overview-limitations" class="card-body"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCAN CENTER PAGE -->
+        <section id="page-scans" class="page">
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>Global Discovery Scan (On-Demand)</h3>
+                <span class="tag-pill">Public GitHub API</span>
+              </div>
+              <form id="global-scan-form" class="card-body stack-form">
+                <p class="muted small">
+                  Searches public GitHub repositories via <code>/search/code</code>. Requires a configured GitHub token
+                  and respects the 10 req/min Search API limit (1,000 result cap/query).
+                </p>
+                <label class="field">
+                  <span>Search Queries (one per line)</span>
+                  <textarea id="global-queries" rows="5" required>filename:.env "SECRET"
+"AKIA" "AWS_SECRET_ACCESS_KEY"
+"BEGIN RSA PRIVATE KEY"
+"ghp_" OR "github_pat_"
+"sk_live_"</textarea>
+                </label>
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Max Results / Query</span>
+                    <input id="global-max-results" type="number" min="1" max="100" value="20" />
+                  </label>
+                  <label class="field">
+                    <span>Max Files to Fetch</span>
+                    <input id="global-max-files" type="number" min="1" max="200" value="40" />
+                  </label>
+                </div>
+                <div class="field">
+                  <span>Optional Rule Subset (leave all unchecked to run all enabled rules)</span>
+                  <div id="global-rule-selector" class="rule-chip-list"></div>
+                </div>
+                <div class="checkbox-row">
+                  <label><input id="global-use-gitleaks" type="checkbox" checked /> Enable Gitleaks</label>
+                  <label><input id="global-use-entropy" type="checkbox" checked /> Enable Entropy Analysis</label>
+                  <label><input id="global-notify" type="checkbox" checked /> Send Alerts</label>
+                </div>
+                <button type="submit" class="btn btn-primary">Launch Global Discovery Scan</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Targeted Monitoring Scan (On-Demand)</h3>
+                <span class="tag-pill">Users · Orgs · Repos</span>
+              </div>
+              <form id="targeted-scan-form" class="card-body stack-form">
+                <div class="field">
+                  <span>Saved Targets</span>
+                  <div id="targeted-saved-list" class="checkbox-list"></div>
+                </div>
+                <label class="field">
+                  <span>Ad-Hoc Targets (one per line: <code>repo:owner/name</code>, <code>org:name</code>, or <code>user:login</code>)</span>
+                  <textarea id="targeted-adhoc" rows="3" placeholder="repo:octocat/Hello-World"></textarea>
+                </label>
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Max Files / Repo</span>
+                    <input id="targeted-max-files" type="number" min="1" max="300" value="60" />
+                  </label>
+                  <label class="field">
+                    <span>Max Commits / Repo</span>
+                    <input id="targeted-max-commits" type="number" min="0" max="100" value="15" />
+                  </label>
+                </div>
+                <div class="checkbox-row">
+                  <label><input id="targeted-scan-commits" type="checkbox" checked /> Scan Recent Commits</label>
+                  <label><input id="targeted-use-gitleaks" type="checkbox" checked /> Enable Gitleaks</label>
+                  <label><input id="targeted-use-entropy" type="checkbox" checked /> Enable Entropy</label>
+                  <label><input id="targeted-notify" type="checkbox" checked /> Send Alerts</label>
+                </div>
+                <button type="submit" class="btn btn-primary">Launch Targeted Scan</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Scan Execution Queue &amp; Progress</h3>
+              <button id="refresh-scans-btn" class="btn btn-secondary btn-sm" type="button">Refresh Scans</button>
+            </div>
+            <div id="scans-table-wrap" class="card-body table-wrap"></div>
+          </div>
+        </section>
+
+        <!-- FINDINGS PAGE -->
+        <section id="page-findings" class="page">
+          <div class="card">
+            <div class="card-header">
+              <h3>Exposure Findings (Redacted)</h3>
+            </div>
+            <div class="card-body">
+              <form id="findings-filter-form" class="filter-bar">
+                <input id="filter-search" type="search" placeholder="Search repo, path, rule, preview..." />
+                <select id="filter-severity">
+                  <option value="">All Severities</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="LOW">LOW</option>
+                  <option value="INFORMATIONAL">INFORMATIONAL</option>
+                </select>
+                <select id="filter-status">
+                  <option value="">All Statuses</option>
+                  <option value="new">New</option>
+                  <option value="previously_observed">Previously Observed</option>
+                  <option value="duplicate">Duplicate</option>
+                  <option value="acknowledged">Acknowledged</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="false_positive">False Positive</option>
+                </select>
+                <select id="filter-category">
+                  <option value="">All Categories</option>
+                  <option value="cloud_credential">cloud_credential</option>
+                  <option value="access_token">access_token</option>
+                  <option value="api_key">api_key</option>
+                  <option value="private_key">private_key</option>
+                  <option value="database_uri">database_uri</option>
+                  <option value="auth_secret">auth_secret</option>
+                  <option value="password">password</option>
+                  <option value="webhook_secret">webhook_secret</option>
+                </select>
+                <input id="filter-repo" type="text" placeholder="Repository (owner/repo)" />
+                <input id="filter-org" type="text" placeholder="Organization" />
+                <button type="submit" class="btn btn-secondary btn-sm">Apply Filters</button>
+                <button id="clear-filters-btn" type="button" class="btn btn-ghost btn-sm">Clear</button>
+              </form>
+
+              <div id="findings-table-wrap" class="table-wrap"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TARGETS PAGE -->
+        <section id="page-targets" class="page">
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>Add Monitoring Target</h3>
+              </div>
+              <form id="add-target-form" class="card-body stack-form">
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Target Type</span>
+                    <select id="target-type">
+                      <option value="repo">Repository (owner/repo)</option>
+                      <option value="org">Organization</option>
+                      <option value="user">GitHub User</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Identifier</span>
+                    <input id="target-identifier" type="text" required placeholder="owner/repo or username" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Display Label (optional)</span>
+                  <input id="target-display-name" type="text" placeholder="Internal description" />
+                </label>
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Max Commits / Repo</span>
+                    <input id="target-max-commits" type="number" min="0" max="100" value="15" />
+                  </label>
+                  <label class="field checkbox-align">
+                    <input id="target-scan-commits" type="checkbox" checked />
+                    <span>Inspect Recent Commit Diffs</span>
+                  </label>
+                </div>
+                <div class="auth-box">
+                  <label class="checkbox-align">
+                    <input id="target-allow-private" type="checkbox" />
+                    <span><strong>Authorize Private Repositories</strong> (only when explicit written authorization &amp; token scope exist)</span>
+                  </label>
+                  <label class="field">
+                    <span>Authorization Note</span>
+                    <input id="target-auth-note" type="text" placeholder="e.g., Authorized internal org security audit" />
+                  </label>
+                </div>
+                <button type="submit" class="btn btn-primary">Save Target</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Configured Targets</h3>
+              </div>
+              <div id="targets-table-wrap" class="card-body table-wrap"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SETTINGS PAGE -->
+        <section id="page-settings" class="page">
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>API Credentials &amp; Notification Channels</h3>
+                <span class="tag-pill">Encrypted at Rest</span>
+              </div>
+              <form id="settings-form" class="card-body stack-form">
+                <div class="setting-status-grid" id="settings-status-summary"></div>
+
+                <label class="field">
+                  <span>GitHub Personal Access Token (leave blank to keep current)</span>
+                  <input id="set-github-token" type="password" autocomplete="off" placeholder="ghp_... or github_pat_..." />
+                </label>
+                <label class="checkbox-align">
+                  <input id="set-clear-github" type="checkbox" />
+                  <span>Clear stored GitHub token override</span>
+                </label>
+
+                <hr class="divider" />
+
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Telegram Bot Token (leave blank to keep)</span>
+                    <input id="set-telegram-token" type="password" autocomplete="off" placeholder="123456789:AA..." />
+                  </label>
+                  <label class="field">
+                    <span>Telegram Chat ID</span>
+                    <input id="set-telegram-chat" type="text" placeholder="-1001234567890" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>Discord Webhook URL (optional, leave blank to keep)</span>
+                  <input id="set-discord-url" type="password" autocomplete="off" placeholder="https://discord.com/api/webhooks/..." />
+                </label>
+
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Minimum Alert Severity</span>
+                    <select id="set-notify-severity">
+                      <option value="CRITICAL">CRITICAL</option>
+                      <option value="HIGH">HIGH</option>
+                      <option value="MEDIUM">MEDIUM</option>
+                      <option value="LOW">LOW</option>
+                      <option value="INFORMATIONAL">INFORMATIONAL</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Entropy Threshold (bits/char)</span>
+                    <input id="set-entropy" type="number" step="0.1" min="1.0" max="7.5" value="4.2" />
+                  </label>
+                </div>
+
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Max Scanned File Size (bytes)</span>
+                    <input id="set-max-file-bytes" type="number" min="1024" max="2097152" value="262144" />
+                  </label>
+                  <label class="field checkbox-align">
+                    <input id="set-enable-gitleaks" type="checkbox" checked />
+                    <span>Enable Gitleaks Engine (when installed)</span>
+                  </label>
+                </div>
+
+                <div class="button-row">
+                  <button type="submit" class="btn btn-primary">Save Settings</button>
+                  <button id="test-github-btn" type="button" class="btn btn-secondary">Test GitHub API</button>
+                  <button id="test-notify-btn" type="button" class="btn btn-secondary">Send Test Alert</button>
+                </div>
+                <div id="settings-test-result" class="alert hidden"></div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Detection Rules &amp; Custom Patterns</h3>
+              </div>
+              <div class="card-body stack-form">
+                <form id="add-rule-form" class="subcard stack-form">
+                  <strong>Add Custom Regex Rule</strong>
+                  <div class="inline-fields">
+                    <label class="field">
+                      <span>Rule ID</span>
+                      <input id="rule-id" type="text" required pattern="[a-z0-9][a-z0-9_-]*" placeholder="custom-internal-token" />
+                    </label>
+                    <label class="field">
+                      <span>Rule Name</span>
+                      <input id="rule-name" type="text" required placeholder="Internal Service Token" />
+                    </label>
+                  </div>
+                  <div class="inline-fields">
+                    <label class="field">
+                      <span>Category</span>
+                      <select id="rule-category">
+                        <option value="api_key">api_key</option>
+                        <option value="access_token">access_token</option>
+                        <option value="cloud_credential">cloud_credential</option>
+                        <option value="database_uri">database_uri</option>
+                        <option value="auth_secret">auth_secret</option>
+                        <option value="password">password</option>
+                        <option value="webhook_secret">webhook_secret</option>
+                      </select>
+                    </label>
+                    <label class="field">
+                      <span>Severity</span>
+                      <select id="rule-severity">
+                        <option value="HIGH">HIGH</option>
+                        <option value="CRITICAL">CRITICAL</option>
+                        <option value="MEDIUM">MEDIUM</option>
+                        <option value="LOW">LOW</option>
+                      </select>
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span>Regular Expression</span>
+                    <input id="rule-pattern" type="text" required placeholder="MYAPP_[A-Za-z0-9]{24}" />
+                  </label>
+                  <button type="submit" class="btn btn-secondary btn-sm">Add Rule</button>
+                </form>
+
+                <div id="rules-table-wrap" class="table-wrap"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- REPORTS PAGE -->
+        <section id="page-reports" class="page">
+          <div class="card">
+            <div class="card-header">
+              <h3>Export Redacted Security Reports</h3>
+            </div>
+            <div class="card-body">
+              <p class="muted small">
+                Exports include only redacted previews, HMAC fingerprints, risk metadata, and disclosure guidance.
+                CSV cells are sanitized against formula injection.
+              </p>
+              <div class="filter-bar">
+                <select id="export-severity">
+                  <option value="">All Severities</option>
+                  <option value="CRITICAL">CRITICAL</option>
+                  <option value="HIGH">HIGH</option>
+                  <option value="MEDIUM">MEDIUM</option>
+                  <option value="LOW">LOW</option>
+                  <option value="INFORMATIONAL">INFORMATIONAL</option>
+                </select>
+                <select id="export-status">
+                  <option value="">All Statuses</option>
+                  <option value="new">New</option>
+                  <option value="previously_observed">Previously Observed</option>
+                  <option value="duplicate">Duplicate</option>
+                  <option value="acknowledged">Acknowledged</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="false_positive">False Positive</option>
+                </select>
+                <button id="export-json-btn" type="button" class="btn btn-primary">Download JSON Report</button>
+                <button id="export-csv-btn" type="button" class="btn btn-secondary">Download CSV Report</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>Top Exposed Repositories</h3>
+              </div>
+              <div id="reports-top-repos" class="card-body table-wrap"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Security Audit Log</h3>
+              </div>
+              <div id="reports-audit-logs" class="card-body table-wrap"></div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Finding Detail Modal -->
+  <div id="finding-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="modal-title">Finding Details</h3>
+        <button id="modal-close-btn" class="icon-btn" type="button" aria-label="Close modal">✕</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="./js/runtime-config.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
