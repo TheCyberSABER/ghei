@@ -52,6 +52,16 @@ function showToast(message, isError = false) {
 
 function showLoginScreen() {
   stopScanPolling();
+  const backendField = document.getElementById("backend-url-field");
+  const backendInput = document.getElementById("login-api-url");
+  if (api.needsBackendConfig) {
+    backendField.classList.remove("hidden");
+    backendInput.required = true;
+    backendInput.value = api.baseUrl || "";
+  } else {
+    backendField.classList.add("hidden");
+    backendInput.required = false;
+  }
   document.getElementById("app-shell").classList.add("hidden");
   document.getElementById("login-screen").classList.remove("hidden");
 }
@@ -720,6 +730,9 @@ function wireEvents() {
     const errBox = document.getElementById("login-error");
     errBox.classList.add("hidden");
     try {
+      if (api.needsBackendConfig) {
+        api.setBackendUrl(document.getElementById("login-api-url").value);
+      }
       const res = await api.request("/api/auth/login", {
         method: "POST",
         body: {

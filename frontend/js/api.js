@@ -1,19 +1,32 @@
 /**
  * Authenticated API client supporting both:
- * 1. Same-origin mode (OCI / localhost): HttpOnly cookie + X-CSRF-Token header
- * 2. Cross-origin static mode (GitHub Pages): sessionStorage Bearer JWT
+ * 1. Same-origin mode (local / self-hosted server): HttpOnly cookie + X-CSRF-Token header
+ * 2. Cross-origin static mode (e.g., GitHub Pages): browser-configured backend URL + Bearer JWT
  */
 
 const BEARER_STORAGE_KEY = "ghei_bearer_token";
+const BACKEND_URL_STORAGE_KEY = "ghei_api_base_url";
 
 class ApiClient {
   constructor() {
-    const rawBase = (window.GHEI_CONFIG && window.GHEI_CONFIG.apiBaseUrl) || "";
-    this.baseUrl = String(rawBase).replace(/\/+$/, "");
+    const rawConfig = (window.GHEI_CONFIG && window.GHEI_CONFIG.apiBaseUrl) || "";
+    this.staticConfiguredBase = String(rawConfig).replace(/\/+$/, "");
+    const storedUrl = this.needsBackendConfig
+      ? (localStorage.getItem(BACKEND_URL_STORAGE_KEY) || "")
+      : "";
+    this.baseUrl = this.staticConfiguredBase || storedUrl.replace(/\/+$/, "");
     this.csrfToken = null;
     this.bearerToken = this.isCrossOrigin
       ? sessionStorage.getItem(BEARER_STORAGE_KEY)
       : null;
+  }
+
+  get needsBackendConfig() {
+    if (this.staticConfiguredBase) {
+      return false;
+    }
+    const host = window.location.hostname || "";
+    return host.endsWith(".github.io") || window.location.protocol === "file:";
   }
 
   get isCrossOrigin() {
@@ -22,6 +35,17 @@ class ApiClient {
 
   hasBearerToken() {
     return Boolean(this.bearerToken);
+  }
+
+  setBackendUrl(url) {
+    const cleaned = String(url || "").trim().replace(/\/+$/, "");
+    if (!cleaned || (!cleaned.startsWith("https://") && !cleaned.startsWith("http://"))) {
+      throw new Error("Backend Server URL must start with https:// or http://.");
+    }
+    this.baseUrl = cleaned;
+    if (this.needsBackendConfig) {
+      localStorage.setItem(BACKEND_URL_STORAGE_KEY, cleaned);
+    }
   }
 
   setCsrfToken(token) {
