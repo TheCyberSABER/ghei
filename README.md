@@ -142,7 +142,10 @@ The included [Dockerfile](Dockerfile) builds a non-root container (`UID 10001`) 
    docker compose --profile postgres up -d --build
    ```
 
-> **Reverse Proxy Note:** When serving over HTTPS via Nginx, Caddy, or Traefik, set `GHEI_COOKIE_SECURE=true` and update `GHEI_CORS_ORIGINS` to your exact origin.
+> **Reverse Proxy & Public HTTPS (`proxy` profile):** To expose GHEI securely to browsers over automated HTTPS via Caddy, set `GHEI_DOMAIN=your.domain.example` (or `<ip-dashed>.sslip.io`), `GHEI_COOKIE_SECURE=true`, and `GHEI_CORS_ORIGINS=https://your.domain.example` in `.env`, open TCP ports `80` and `443`, and run:
+> ```bash
+> docker compose --profile proxy up -d --build
+> ```
 
 ---
 

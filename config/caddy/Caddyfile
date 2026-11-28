@@ -1,0 +1,11 @@
+{$GHEI_DOMAIN:localhost} {
+    encode zstd gzip
+    reverse_proxy ghei:8000
+}
+
+:80 {
+    @not_acme {
+        not path /.well-known/acme-challenge/*
+    }
+    redir @not_acme https://{$GHEI_DOMAIN}{uri} 308
+}

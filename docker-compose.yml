@@ -50,6 +50,27 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  caddy:
+    image: caddy:2-alpine
+    container_name: ghei-caddy
+    profiles: ["proxy"]
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      GHEI_DOMAIN: ${GHEI_DOMAIN:-localhost}
+    volumes:
+      - ./config/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - ghei
+    security_opt:
+      - no-new-privileges:true
+
 volumes:
   ghei_data:
   ghei_pgdata:
+  caddy_data:
+  caddy_config:
