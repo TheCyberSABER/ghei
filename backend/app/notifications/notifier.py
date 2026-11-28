@@ -123,17 +123,17 @@ class NotificationDispatcher:
         async with httpx.AsyncClient(timeout=10.0, transport=self._transport) as client:
             if self.telegram_enabled:
                 text = format_finding_telegram_text(finding)
-                results["telegram"] = await self._send_telegram(client, text)
+                results["telegram"], _ = await self._send_telegram(client, text)
             if self.discord_enabled:
                 payload = format_finding_discord_payload(finding)
-                results["discord"] = await self._send_discord(client, payload)
+                results["discord"], _ = await self._send_discord(client, payload)
         return results
 
     async def send_test_alert(self) -> dict[str, Any]:
         """Dispatch a synthetic test notification containing zero real credentials."""
         results: dict[str, Any] = {
-            "telegram": {"configured": self.telegram_enabled, "sent": False},
-            "discord": {"configured": self.discord_enabled, "sent": False},
+            "telegram": {"configured": self.telegram_enabled, "sent": False, "error": None},
+            "discord": {"configured": self.discord_enabled, "sent": False, "error": None},
         }
         async with httpx.AsyncClient(timeout=10.0, transport=self._transport) as client:
             if self.telegram_enabled:
@@ -147,7 +147,9 @@ class NotificationDispatcher:
                     "Redacted Preview: test****0000\n"
                     "Responsible Disclosure: Synthetic notification connectivity check."
                 )
-                results["telegram"]["sent"] = await self._send_telegram(client, msg)
+                tg_ok, tg_err = await self._send_telegram(client, msg)
+                results["telegram"]["sent"] = tg_ok
+                results["telegram"]["error"] = tg_err
 
             if self.discord_enabled:
                 payload = {
@@ -160,10 +162,12 @@ class NotificationDispatcher:
                         }
                     ],
                 }
-                results["discord"]["sent"] = await self._send_discord(client, payload)
+                dc_ok, dc_err = await self._send_discord(client, payload)
+                results["discord"]["sent"] = dc_ok
+                results["discord"]["error"] = dc_err
         return results
 
-    async def _send_telegram(self, client: httpx.AsyncClient, text: str) -> bool:
+    async def _send_telegram(self, client: httpx.AsyncClient, text: str) -> tuple[bool, str | None]:
         url = f"https://api.telegram.org/bot{self.telegram_bot_token}/sendMessage"
         try:
             resp = await client.post(
@@ -175,20 +179,30 @@ class NotificationDispatcher:
                 },
             )
             if resp.status_code >= 400:
-                logger.warning("Telegram notification returned HTTP %s", resp.status_code)
-                return False
-            return True
+                detail = f"HTTP {resp.status_code}"
+                try:
+                    desc = resp.json().get("description")
+                    if desc:
+                        detail = f"HTTP {resp.status_code}: {RedactionEngine.redact_text(str(desc))}"
+                except ValueError:
+                    pass
+                logger.warning("Telegram notification returned %s", detail)
+                return False, detail
+            return True, None
         except httpx.HTTPError as exc:
-            logger.warning("Telegram notification failed: %s", type(exc).__name__)
-            return False
+            err_name = type(exc).__name__
+            logger.warning("Telegram notification failed: %s", err_name)
+            return False, err_name
 
-    async def _send_discord(self, client: httpx.AsyncClient, payload: dict[str, Any]) -> bool:
+    async def _send_discord(self, client: httpx.AsyncClient, payload: dict[str, Any]) -> tuple[bool, str | None]:
         try:
             resp = await client.post(self.discord_webhook_url, json=payload)
             if resp.status_code >= 400:
-                logger.warning("Discord webhook returned HTTP %s", resp.status_code)
-                return False
-            return True
+                detail = f"HTTP {resp.status_code}"
+                logger.warning("Discord webhook returned %s", detail)
+                return False, detail
+            return True, None
         except httpx.HTTPError as exc:
-            logger.warning("Discord notification failed: %s", type(exc).__name__)
-            return False
+            err_name = type(exc).__name__
+            logger.warning("Discord notification failed: %s", err_name)
+            return False, err_name

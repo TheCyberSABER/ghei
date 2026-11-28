@@ -922,8 +922,15 @@ function wireEvents() {
     out.classList.remove("hidden", "alert-danger", "alert-success");
     try {
       const res = await api.request("/api/settings/notifications/test", { method: "POST" });
-      out.textContent = `Telegram: ${res.telegram.configured ? (res.telegram.sent ? "sent" : "failed") : "not configured"} · Discord: ${res.discord.configured ? (res.discord.sent ? "sent" : "failed") : "not configured"}`;
-      out.classList.add("alert-success");
+      const tgText = res.telegram.configured
+        ? (res.telegram.sent ? "sent" : `failed (${res.telegram.error || "unknown error"})`)
+        : "not configured";
+      const dcText = res.discord.configured
+        ? (res.discord.sent ? "sent" : `failed (${res.discord.error || "unknown error"})`)
+        : "not configured";
+      const anyFailed = (res.telegram.configured && !res.telegram.sent) || (res.discord.configured && !res.discord.sent);
+      out.textContent = `Telegram: ${tgText} · Discord: ${dcText}`;
+      out.classList.add(anyFailed ? "alert-danger" : "alert-success");
     } catch (err) {
       out.textContent = err.message;
       out.classList.add("alert-danger");

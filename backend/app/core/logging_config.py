@@ -13,10 +13,16 @@ class SecretRedactingFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
-            rendered = record.getMessage()
-            scrubbed = RedactionEngine.redact_text(rendered)
-            record.msg = scrubbed
-            record.args = ()
+            if record.name == "uvicorn.access" and isinstance(record.args, tuple) and len(record.args) == 5:
+                record.msg = RedactionEngine.redact_text(str(record.msg))
+                record.args = tuple(
+                    RedactionEngine.redact_text(arg) if isinstance(arg, str) else arg
+                    for arg in record.args
+                )
+            else:
+                rendered = record.getMessage()
+                record.msg = RedactionEngine.redact_text(rendered)
+                record.args = ()
         except Exception:
             record.msg = "[LOG REDACTION ERROR]"
             record.args = ()
