@@ -1,4 +1,4 @@
-import { api } from "/js/api.js";
+import { api } from "./api.js";
 
 const state = {
   user: null,
@@ -727,7 +727,7 @@ function wireEvents() {
           password: document.getElementById("login-password").value,
         },
       });
-      api.setCsrfToken(res.csrf_token);
+      api.setAuthSession(res);
       document.getElementById("login-password").value = "";
       showAppShell({ username: res.username, role: res.role });
       switchPage("overview");
@@ -743,7 +743,7 @@ function wireEvents() {
     } catch {
       /* ignore */
     }
-    api.setCsrfToken(null);
+    api.clearSession();
     showLoginScreen();
   });
 
@@ -975,12 +975,17 @@ function wireEvents() {
 
 async function bootstrap() {
   wireEvents();
+  if (api.isCrossOrigin && !api.hasBearerToken()) {
+    showLoginScreen();
+    return;
+  }
   try {
     const profile = await api.request("/api/auth/me");
     api.setCsrfToken(profile.csrf_token);
     showAppShell(profile);
     switchPage("overview");
   } catch {
+    api.clearSession();
     showLoginScreen();
   }
 }
