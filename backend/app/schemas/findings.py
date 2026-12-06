@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
+
+from app.findings.service import build_finding_source_urls
 
 FindingStatusLiteral = Literal[
     "new",
@@ -53,6 +55,30 @@ class FindingRead(BaseModel):
     resolution_note: str | None
     disclosure_channel: dict
     notified_at: datetime | None
+
+    @computed_field
+    @property
+    def source_url(self) -> str:
+        file_url, _ = build_finding_source_urls(
+            repository_url=self.repository_url,
+            repository_full_name=self.repository_full_name,
+            file_path=self.file_path,
+            line_number=self.line_number,
+            commit_sha=self.commit_sha,
+        )
+        return file_url
+
+    @computed_field
+    @property
+    def commit_url(self) -> str | None:
+        _, commit_link = build_finding_source_urls(
+            repository_url=self.repository_url,
+            repository_full_name=self.repository_full_name,
+            file_path=self.file_path,
+            line_number=self.line_number,
+            commit_sha=self.commit_sha,
+        )
+        return commit_link
 
 
 class FindingListResponse(BaseModel):

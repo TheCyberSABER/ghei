@@ -919,3 +919,29 @@ def test_live_monitor_endpoint_returns_events_rate_limit_and_findings(
     assert live_after["summary"]["active_count"] == 0
     assert len(live_after["active_scans"]) == 0
     assert any(s["id"] == scan_id and s["status"] == "cancelled" for s in live_after["recent_scans"])
+
+    # Direct source_url & commit_url are exposed on Findings, Live Monitor, Overview alerts, and CSV exports
+    assert live["recent_findings"][0]["source_url"] == "https://github.com/acme-sec/rl-repo/blob/HEAD/config/.env#L2"
+    finding_items = client.get("/api/findings", headers=auth_headers).json()["items"]
+    assert finding_items[0]["source_url"] == "https://github.com/acme-sec/rl-repo/blob/HEAD/config/.env#L2"
+    assert finding_items[0]["commit_url"] is None
+
+    summary = client.get("/api/reports/summary", headers=auth_headers).json()
+    assert summary["recent_alerts"][0]["source_url"] == "https://github.com/acme-sec/rl-repo/blob/HEAD/config/.env#L2"
+
+    csv_export = client.get("/api/reports/export?format=csv", headers=auth_headers)
+    assert csv_export.status_code == 200
+    assert "source_url" in csv_export.text.splitlines()[0]
+    assert "https://github.com/acme-sec/rl-repo/blob/HEAD/config/.env#L2" in csv_export.text
+
+    from app.findings.service import build_finding_source_urls
+
+    c_file_url, c_diff_url = build_finding_source_urls(
+        repository_url="https://github.com/acme-sec/demo",
+        repository_full_name="acme-sec/demo",
+        file_path="my dir/config.env",
+        line_number=4,
+        commit_sha="deadbeef1234",
+    )
+    assert c_file_url == "https://github.com/acme-sec/demo/blob/deadbeef1234/my%20dir/config.env"
+    assert c_diff_url == "https://github.com/acme-sec/demo/commit/deadbeef1234"

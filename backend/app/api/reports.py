@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.security import AuthenticatedPrincipal, get_current_principal
 from app.database.session import get_db
-from app.findings.service import FindingService
+from app.findings.service import FindingService, build_finding_source_urls
 from app.models.entities import AuditLog, Finding, FindingStatus, Scan, ScanStatus, Target
 from app.schemas.findings import FindingRead
 from app.schemas.settings import ReportSummary
@@ -94,18 +94,30 @@ def get_report_summary(
         .order_by(Finding.detected_at.desc())
         .limit(8)
     ).all()
-    recent_alerts = [
-        {
-            "id": f.id,
-            "severity": f.severity,
-            "repository": f.repository_full_name,
-            "file_path": f.file_path,
-            "secret_category": f.secret_category,
-            "redacted_preview": f.redacted_preview,
-            "detected_at": f.detected_at.isoformat(),
-        }
-        for f in recent_alert_rows
-    ]
+    recent_alerts = []
+    for f in recent_alert_rows:
+        source_url, commit_url = build_finding_source_urls(
+            repository_url=f.repository_url,
+            repository_full_name=f.repository_full_name,
+            file_path=f.file_path,
+            line_number=f.line_number,
+            commit_sha=f.commit_sha,
+        )
+        recent_alerts.append(
+            {
+                "id": f.id,
+                "severity": f.severity,
+                "repository": f.repository_full_name,
+                "repository_url": f.repository_url,
+                "file_path": f.file_path,
+                "line_number": f.line_number,
+                "secret_category": f.secret_category,
+                "redacted_preview": f.redacted_preview,
+                "source_url": source_url,
+                "commit_url": commit_url,
+                "detected_at": f.detected_at.isoformat(),
+            }
+        )
 
     return ReportSummary(
         total_scans=total_scans,
@@ -179,6 +191,8 @@ def export_findings(
         "file_path",
         "line_number",
         "commit_sha",
+        "source_url",
+        "commit_url",
         "redacted_preview",
         "fingerprint",
         "occurrence_count",

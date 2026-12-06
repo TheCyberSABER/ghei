@@ -41,6 +41,30 @@ a:hover {
   text-decoration: underline;
 }
 
+a.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+a.btn:hover {
+  text-decoration: none;
+}
+
+a.btn-primary {
+  color: #ffffff;
+}
+
+a.btn-secondary {
+  color: var(--text);
+}
+
+a.btn-ghost {
+  color: var(--muted);
+}
+
 .hidden {
   display: none !important;
 }

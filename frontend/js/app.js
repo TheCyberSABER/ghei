@@ -263,8 +263,11 @@ async function loadOverview() {
             el("span", { class: `sev-badge sev-${a.severity}` }, a.severity),
             el("span", { class: "muted small" }, formatDate(a.detected_at)),
           ]),
-          el("div", { class: "small" }, `${a.repository} — ${a.file_path}`),
-          el("div", { class: "preview-chip" }, `${a.secret_category}: ${a.redacted_preview}`),
+          el("div", { class: "small" }, `${a.repository} — ${a.file_path}${a.line_number ? `:${a.line_number}` : ""}`),
+          el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:6px" }, [
+            el("span", { class: "preview-chip" }, `${a.secret_category}: ${a.redacted_preview}`),
+            buildFindingSourceButtons(a, { compact: true }),
+          ]),
         ]
       );
       card.style.marginBottom = "8px";
@@ -729,7 +732,10 @@ function renderLiveMonitor(containerEl, data) {
               el("span", { class: "muted small" }, formatShortTime(f.last_seen_at)),
             ]),
             el("div", { class: "small" }, `${f.repository_full_name} → ${f.file_path}${f.line_number ? `:${f.line_number}` : ""}`),
-            el("div", { class: "preview-chip" }, f.redacted_preview),
+            el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-top:4px" }, [
+              el("span", { class: "preview-chip" }, f.redacted_preview),
+              buildFindingSourceButtons(f, { compact: true }),
+            ]),
           ]
         )
       );
@@ -960,6 +966,69 @@ function renderScansTable(scans) {
   wrap.appendChild(table);
 }
 
+function buildFindingSourceButtons(f, { compact = false, primary = false } = {}) {
+  const repoSlug = f.repository_full_name || f.repository || "";
+  const repoHref = safeExternalUrl(f.repository_url) || (repoSlug ? `https://github.com/${repoSlug}` : null);
+  const pathClean = String(f.file_path || "").replace(/^\/+/, "");
+  const fallbackFileUrl = repoHref && pathClean
+    ? `${repoHref.replace(/\/+$/, "")}/blob/${f.commit_sha || "HEAD"}/${pathClean}${f.line_number && !f.commit_sha ? `#L${f.line_number}` : ""}`
+    : repoHref;
+  const sourceHref = safeExternalUrl(f.source_url) || fallbackFileUrl;
+  const commitHref = safeExternalUrl(f.commit_url)
+    || (repoHref && f.commit_sha ? `${repoHref.replace(/\/+$/, "")}/commit/${f.commit_sha}` : null);
+
+  const buttons = [];
+  if (sourceHref) {
+    const lineHint = !compact && f.line_number && !f.commit_sha ? ` (Line ${f.line_number})` : "";
+    buttons.push(
+      el(
+        "a",
+        {
+          href: sourceHref,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          class: `btn ${primary ? "btn-primary" : "btn-secondary"} btn-sm`,
+          title: "Open the original file directly on GitHub to view unredacted source",
+          onClick: (e) => e.stopPropagation(),
+        },
+        compact ? "Open Original ↗" : `Open Original File on GitHub${lineHint} ↗`
+      )
+    );
+  }
+  if (commitHref) {
+    buttons.push(
+      el(
+        "a",
+        {
+          href: commitHref,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          class: "btn btn-ghost btn-sm",
+          title: "View commit diff on GitHub",
+          onClick: (e) => e.stopPropagation(),
+        },
+        compact ? "Commit ↗" : "View Commit Diff ↗"
+      )
+    );
+  }
+  if (!compact && repoHref) {
+    buttons.push(
+      el(
+        "a",
+        {
+          href: repoHref,
+          target: "_blank",
+          rel: "noopener noreferrer",
+          class: "btn btn-ghost btn-sm",
+          onClick: (e) => e.stopPropagation(),
+        },
+        "Repository ↗"
+      )
+    );
+  }
+  return el("div", { class: "button-row", style: "gap:6px;flex-wrap:nowrap" }, buttons);
+}
+
 /* ==================== FINDINGS ==================== */
 async function loadFindings() {
   const params = new URLSearchParams();
@@ -998,6 +1067,7 @@ async function loadFindings() {
         el("th", {}, "Redacted Preview"),
         el("th", {}, "Status"),
         el("th", {}, "Seen"),
+        el("th", {}, "Original Source"),
       ]),
     ])
   );
@@ -1021,6 +1091,7 @@ async function loadFindings() {
         el("td", {}, [el("span", { class: "preview-chip" }, f.redacted_preview)]),
         el("td", {}, [statusPill(f.status)]),
         el("td", {}, `${f.occurrence_count}× (${formatDate(f.last_seen_at)})`),
+        el("td", {}, [buildFindingSourceButtons(f, { compact: true })]),
       ]
     );
     tbody.appendChild(tr);
@@ -1058,7 +1129,10 @@ async function openFindingModal(findingId) {
   );
 
   body.appendChild(el("div", { class: "field" }, [
-    el("span", {}, "Redacted Preview & Context"),
+    el("div", { style: "display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap" }, [
+      el("span", {}, "Redacted Preview & Context (click button to inspect original on GitHub)"),
+      buildFindingSourceButtons(f, { compact: false, primary: true }),
+    ]),
     el("pre", { class: "code-block mono" }, `${f.redacted_preview}\n\n${f.redacted_context || "(no context line)"}`),
   ]));
 
@@ -1077,11 +1151,19 @@ async function openFindingModal(findingId) {
   for (const step of disc.guidance || []) {
     discList.appendChild(el("li", {}, step));
   }
+  const secUrl = safeExternalUrl(disc.security_policy_url);
+  const ownerUrl = safeExternalUrl(disc.owner_profile_url);
   body.appendChild(
     el("div", { class: "auth-box" }, [
       el("strong", {}, "Responsible Disclosure Guidance"),
-      el("div", { class: "small" }, `Security Policy URL: ${disc.security_policy_url || "N/A"}`),
-      el("div", { class: "small" }, `Owner Profile: ${disc.owner_profile_url || "N/A"}`),
+      el("div", { class: "small" }, [
+        "Security Policy URL: ",
+        secUrl ? el("a", { href: secUrl, target: "_blank", rel: "noopener noreferrer" }, secUrl) : "N/A",
+      ]),
+      el("div", { class: "small" }, [
+        "Owner Profile: ",
+        ownerUrl ? el("a", { href: ownerUrl, target: "_blank", rel: "noopener noreferrer" }, ownerUrl) : "N/A",
+      ]),
       discList,
     ])
   );

@@ -117,9 +117,13 @@ class LiveFindingItemRead(BaseModel):
     risk_score: int
     secret_category: str
     repository_full_name: str
+    repository_url: str = ""
     file_path: str
     line_number: int | None = None
+    commit_sha: str | None = None
     redacted_preview: str
+    source_url: str = ""
+    commit_url: str | None = None
     status: str
     last_seen_at: datetime
 

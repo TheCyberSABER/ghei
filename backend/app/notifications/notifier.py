@@ -8,6 +8,7 @@ from typing import Any
 import httpx
 
 from app.core.redaction import RedactionEngine
+from app.findings.service import build_finding_source_urls
 from app.models.entities import Finding
 
 logger = logging.getLogger(__name__)
@@ -31,13 +32,23 @@ def format_finding_telegram_text(finding: Finding) -> str:
         "security_policy_url",
         f"https://github.com/{finding.repository_full_name}/security/policy",
     )
+    source_url, commit_url = build_finding_source_urls(
+        repository_url=finding.repository_url,
+        repository_full_name=finding.repository_full_name,
+        file_path=finding.file_path,
+        line_number=finding.line_number,
+        commit_sha=finding.commit_sha,
+    )
     detected_iso = finding.detected_at.isoformat() if finding.detected_at else "unknown"
     line_suffix = f":{finding.line_number}" if finding.line_number else ""
+    commit_line = f"Commit Diff: {commit_url}\n" if commit_url else ""
     body = (
         f"[GHEI] {finding.severity} Potential Exposure Detected\n"
         f"Finding ID: {finding.id}\n"
         f"Repository: {finding.repository_full_name}\n"
         f"File: {finding.file_path}{line_suffix}\n"
+        f"Source URL: {source_url}\n"
+        f"{commit_line}"
         f"Category: {finding.secret_category} ({finding.rule_id})\n"
         f"Detected At: {detected_iso}\n"
         f"Redacted Preview: {finding.redacted_preview}\n"
@@ -52,6 +63,13 @@ def format_finding_discord_payload(finding: Finding) -> dict[str, Any]:
     disclosure_url = (finding.disclosure_channel or {}).get(
         "security_policy_url",
         f"https://github.com/{finding.repository_full_name}/security/policy",
+    )
+    source_url, _ = build_finding_source_urls(
+        repository_url=finding.repository_url,
+        repository_full_name=finding.repository_full_name,
+        file_path=finding.file_path,
+        line_number=finding.line_number,
+        commit_sha=finding.commit_sha,
     )
     detected_iso = finding.detected_at.isoformat() if finding.detected_at else "unknown"
     color_map = {
@@ -71,7 +89,7 @@ def format_finding_discord_payload(finding: Finding) -> dict[str, Any]:
                     {"name": "Finding ID", "value": finding.id, "inline": True},
                     {"name": "Severity / Score", "value": f"{finding.severity} ({finding.risk_score}/100)", "inline": True},
                     {"name": "Repository", "value": finding.repository_full_name, "inline": False},
-                    {"name": "File Path", "value": f"{finding.file_path}:{finding.line_number or '?'}", "inline": False},
+                    {"name": "File Path", "value": f"{finding.file_path}:{finding.line_number or '?'}\n{source_url}", "inline": False},
                     {"name": "Redacted Preview", "value": f"`{RedactionEngine.redact_text(finding.redacted_preview)}`", "inline": False},
                     {"name": "Detected At", "value": detected_iso, "inline": True},
                     {

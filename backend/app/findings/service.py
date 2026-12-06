@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import quote
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -16,6 +17,28 @@ from app.models.entities import AuditLog, Finding, FindingStatus
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def build_finding_source_urls(
+    *,
+    repository_url: str | None,
+    repository_full_name: str,
+    file_path: str,
+    line_number: int | None = None,
+    commit_sha: str | None = None,
+) -> tuple[str, str | None]:
+    """Construct direct GitHub web URLs to the original source file (with line anchor) and optional commit diff."""
+    base_repo = (repository_url or "").strip().rstrip("/")
+    if not (base_repo.startswith("https://") or base_repo.startswith("http://")):
+        base_repo = f"https://github.com/{repository_full_name.strip('/')}"
+
+    clean_path = quote((file_path or "").lstrip("/"), safe="/")
+    ref = commit_sha.strip() if commit_sha and commit_sha.strip() else "HEAD"
+    file_url = f"{base_repo}/blob/{ref}/{clean_path}" if clean_path else base_repo
+    if clean_path and line_number and line_number > 0 and not (commit_sha and commit_sha.strip()):
+        file_url = f"{file_url}#L{int(line_number)}"
+    commit_url = f"{base_repo}/commit/{commit_sha.strip()}" if commit_sha and commit_sha.strip() else None
+    return file_url, commit_url
 
 
 def build_disclosure_guidance(

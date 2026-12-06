@@ -25,7 +25,7 @@ from app.core.redaction import RedactionEngine
 from app.detection.engine import SecretDetectionEngine
 from app.detection.filters import PlaceholderFilter
 from app.detection.gitleaks import GitleaksScanner
-from app.findings.service import FindingService
+from app.findings.service import FindingService, build_finding_source_urls
 from app.models.entities import (
     AuditLog,
     BugBountyAsset,
@@ -1412,6 +1412,34 @@ class ScanOrchestrator:
                     }
                 )
 
+        recent_findings_list: list[LiveFindingItemRead] = []
+        for f in finding_rows:
+            src_url, c_url = build_finding_source_urls(
+                repository_url=f.repository_url,
+                repository_full_name=f.repository_full_name,
+                file_path=f.file_path,
+                line_number=f.line_number,
+                commit_sha=f.commit_sha,
+            )
+            recent_findings_list.append(
+                LiveFindingItemRead(
+                    id=f.id,
+                    severity=f.severity,
+                    risk_score=f.risk_score,
+                    secret_category=f.secret_category,
+                    repository_full_name=f.repository_full_name,
+                    repository_url=f.repository_url,
+                    file_path=f.file_path,
+                    line_number=f.line_number,
+                    commit_sha=f.commit_sha,
+                    redacted_preview=f.redacted_preview,
+                    source_url=src_url,
+                    commit_url=c_url,
+                    status=f.status,
+                    last_seen_at=_as_utc(f.last_seen_at) or now,
+                )
+            )
+
         return LiveMonitorResponse(
             server_time=now,
             summary=LiveMonitorSummaryRead(
@@ -1432,21 +1460,7 @@ class ScanOrchestrator:
             ),
             active_scans=active_items,
             recent_scans=recent_items,
-            recent_findings=[
-                LiveFindingItemRead(
-                    id=f.id,
-                    severity=f.severity,
-                    risk_score=f.risk_score,
-                    secret_category=f.secret_category,
-                    repository_full_name=f.repository_full_name,
-                    file_path=f.file_path,
-                    line_number=f.line_number,
-                    redacted_preview=f.redacted_preview,
-                    status=f.status,
-                    last_seen_at=_as_utc(f.last_seen_at) or now,
-                )
-                for f in finding_rows
-            ],
+            recent_findings=recent_findings_list,
             feed_events=feed_events,
         )
 
