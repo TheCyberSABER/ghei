@@ -29,9 +29,27 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        from app.database.session import get_session_factory
+        from app.services.scan_service import ScanOrchestrator, shutdown_background_tasks
+
         init_db(cfg)
-        logger.info("GHEI initialized (env=%s, db=%s)", cfg.app_env, cfg.sanitized_database_url)
-        yield
+        orchestrator = ScanOrchestrator(
+            session_factory=get_session_factory(cfg),
+            settings=cfg,
+            github_transport=getattr(_app.state, "github_transport", None),
+            notification_transport=getattr(_app.state, "notification_transport", None),
+        )
+        resumed = orchestrator.resume_pending_rate_limit_scans()
+        logger.info(
+            "GHEI initialized (env=%s, db=%s, pending_rate_limit_resumes=%s)",
+            cfg.app_env,
+            cfg.sanitized_database_url,
+            resumed,
+        )
+        try:
+            yield
+        finally:
+            await shutdown_background_tasks()
 
     app = FastAPI(
         title=cfg.app_name,

@@ -266,13 +266,15 @@ async function loadScanCenter() {
   }
 
   renderScansTable(scans);
-  const hasActive = scans.some((s) => s.status === "queued" || s.status === "running");
+  const isActiveScan = (s) =>
+    s.status === "queued" || s.status === "running" || s.status === "waiting_rate_limit";
+  const hasActive = scans.some(isActiveScan);
   if (hasActive && !state.scanPollTimer) {
     state.scanPollTimer = setInterval(async () => {
       try {
         const latest = await api.request("/api/scans?limit=25");
         renderScansTable(latest);
-        if (!latest.some((s) => s.status === "queued" || s.status === "running")) {
+        if (!latest.some(isActiveScan)) {
           stopScanPolling();
         }
       } catch {
@@ -304,21 +306,56 @@ function renderScansTable(scans) {
   ]);
   const tbody = el("tbody");
   for (const s of scans) {
-    const canCancel = s.status === "queued" || s.status === "running";
-    const actionNode = canCancel
-      ? el("button", {
+    const canCancel = s.status === "queued" || s.status === "running" || s.status === "waiting_rate_limit";
+    const canResume = s.status === "rate_limited" || s.status === "waiting_rate_limit";
+    const actionButtons = [];
+    if (canResume) {
+      actionButtons.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-secondary btn-sm",
+          onClick: async () => {
+            try {
+              await api.request(`/api/scans/${s.id}/resume`, { method: "POST" });
+              showToast("Scan resumed from checkpoint.");
+              await loadScanCenter();
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          },
+        }, s.status === "waiting_rate_limit" ? "Resume Now" : "Resume")
+      );
+    }
+    if (canCancel) {
+      actionButtons.push(
+        el("button", {
           type: "button",
           class: "btn btn-danger btn-sm",
           onClick: async () => {
-            await api.request(`/api/scans/${s.id}/cancel`, { method: "POST" });
-            showToast("Cancellation requested.");
-            await loadScanCenter();
+            try {
+              await api.request(`/api/scans/${s.id}/cancel`, { method: "POST" });
+              showToast("Cancellation requested.");
+              await loadScanCenter();
+            } catch (err) {
+              showToast(err.message, true);
+            }
           },
         }, "Cancel")
+      );
+    }
+    const actionNode = actionButtons.length
+      ? el("div", { style: "display:flex;gap:6px;flex-wrap:wrap" }, actionButtons)
       : el("span", { class: "muted small" }, "—");
+
+    const resumeMeta = s.status === "waiting_rate_limit" && s.next_resume_at
+      ? el("div", { class: "muted small" }, `Next auto-resume: ${formatDate(s.next_resume_at)} (attempt ${(s.resume_attempts || 0) + 1}/${s.max_resume_attempts || 3})`)
+      : (s.resume_attempts > 0
+        ? el("div", { class: "muted small" }, `Resumed ${s.resume_attempts}/${s.max_resume_attempts || 3} time(s)`)
+        : null);
 
     const progressCell = el("div", {}, [
       el("div", {}, s.progress_message),
+      resumeMeta,
       s.error_message ? el("div", { class: "small", style: "color:#fca5a5" }, s.error_message) : null,
     ]);
 
@@ -696,6 +733,7 @@ function statusPill(status) {
     enabled: "status-ok",
     resolved: "status-ok",
     running: "status-warn",
+    waiting_rate_limit: "status-info",
     queued: "status-neutral",
     acknowledged: "status-warn",
     previously_observed: "status-warn",
@@ -792,6 +830,8 @@ function wireEvents() {
           use_gitleaks: document.getElementById("global-use-gitleaks").checked,
           use_entropy: document.getElementById("global-use-entropy").checked,
           notify_on_findings: document.getElementById("global-notify").checked,
+          auto_resume_on_rate_limit: document.getElementById("global-auto-resume").checked,
+          max_resume_attempts: Number(document.getElementById("global-max-resumes").value || 3),
         },
       });
       showToast("Global Discovery scan launched.");
@@ -828,6 +868,8 @@ function wireEvents() {
           use_gitleaks: document.getElementById("targeted-use-gitleaks").checked,
           use_entropy: document.getElementById("targeted-use-entropy").checked,
           notify_on_findings: document.getElementById("targeted-notify").checked,
+          auto_resume_on_rate_limit: document.getElementById("targeted-auto-resume").checked,
+          max_resume_attempts: Number(document.getElementById("targeted-max-resumes").value || 3),
         },
       });
       showToast("Targeted Monitoring scan launched.");

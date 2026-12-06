@@ -86,7 +86,7 @@ def get_scan(
     return ScanRead.model_validate(scan)
 
 
-@router.post("/{scan_id}/cancel", response_model=ScanRead, summary="Safely cancel a queued or running scan")
+@router.post("/{scan_id}/cancel", response_model=ScanRead, summary="Safely cancel a queued, running, or waiting scan")
 def cancel_scan(
     scan_id: str,
     request: Request,
@@ -100,4 +100,32 @@ def cancel_scan(
         return ScanRead.model_validate(scan)
     ip = request.client.host if request.client else None
     updated = ScanOrchestrator.request_cancel(db, scan, actor=principal.username, ip_address=ip)
+    return ScanRead.model_validate(updated)
+
+
+@router.post(
+    "/{scan_id}/resume",
+    response_model=ScanRead,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Manually resume a rate-limited scan from its checkpoint",
+)
+def resume_scan(
+    scan_id: str,
+    background_tasks: BackgroundTasks,
+    request: Request,
+    db: Session = Depends(get_db),
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    orchestrator: ScanOrchestrator = Depends(get_scan_orchestrator),
+) -> ScanRead:
+    scan = db.get(Scan, scan_id)
+    if scan is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Scan not found.")
+    if scan.status not in (ScanStatus.RATE_LIMITED.value, ScanStatus.WAITING_RATE_LIMIT.value):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Only rate-limited scans can be resumed (current status: {scan.status}).",
+        )
+    ip = request.client.host if request.client else None
+    updated = orchestrator.manual_resume(db, scan, actor=principal.username, ip_address=ip)
+    background_tasks.add_task(orchestrator.execute_scan, updated.id)
     return ScanRead.model_validate(updated)

@@ -158,6 +158,10 @@
                     <span>Max Files to Fetch</span>
                     <input id="global-max-files" type="number" min="1" max="200" value="40" />
                   </label>
+                  <label class="field">
+                    <span>Max Auto-Resumes</span>
+                    <input id="global-max-resumes" type="number" min="1" max="10" value="3" />
+                  </label>
                 </div>
                 <div class="field">
                   <span>Optional Rule Subset (leave all unchecked to run all enabled rules)</span>
@@ -167,6 +171,7 @@
                   <label><input id="global-use-gitleaks" type="checkbox" checked /> Enable Gitleaks</label>
                   <label><input id="global-use-entropy" type="checkbox" checked /> Enable Entropy Analysis</label>
                   <label><input id="global-notify" type="checkbox" checked /> Send Alerts</label>
+                  <label><input id="global-auto-resume" type="checkbox" checked /> Auto-resume once GitHub rate limit resets</label>
                 </div>
                 <button type="submit" class="btn btn-primary">Launch Global Discovery Scan</button>
               </form>
@@ -195,12 +200,17 @@
                     <span>Max Commits / Repo</span>
                     <input id="targeted-max-commits" type="number" min="0" max="100" value="15" />
                   </label>
+                  <label class="field">
+                    <span>Max Auto-Resumes</span>
+                    <input id="targeted-max-resumes" type="number" min="1" max="10" value="3" />
+                  </label>
                 </div>
                 <div class="checkbox-row">
                   <label><input id="targeted-scan-commits" type="checkbox" checked /> Scan Recent Commits</label>
                   <label><input id="targeted-use-gitleaks" type="checkbox" checked /> Enable Gitleaks</label>
                   <label><input id="targeted-use-entropy" type="checkbox" checked /> Enable Entropy</label>
                   <label><input id="targeted-notify" type="checkbox" checked /> Send Alerts</label>
+                  <label><input id="targeted-auto-resume" type="checkbox" checked /> Auto-resume once GitHub rate limit resets</label>
                 </div>
                 <button type="submit" class="btn btn-primary">Launch Targeted Scan</button>
               </form>

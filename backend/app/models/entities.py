@@ -45,6 +45,7 @@ class ScanMode(str, Enum):
 class ScanStatus(str, Enum):
     QUEUED = "queued"
     RUNNING = "running"
+    WAITING_RATE_LIMIT = "waiting_rate_limit"
     COMPLETED = "completed"
     CANCELLED = "cancelled"
     FAILED = "failed"
@@ -118,6 +119,12 @@ class Scan(Base):
     findings_new: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     findings_deduplicated: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    auto_resume_on_rate_limit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    rate_limit_reset_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    next_resume_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resume_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_resume_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=3)
+    resume_state: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     created_by: Mapped[str] = mapped_column(String(64), nullable=False, default="system")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

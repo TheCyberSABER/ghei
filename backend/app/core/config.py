@@ -106,6 +106,7 @@ class Settings(BaseSettings):
     github_max_retries: int = 3
     github_rate_limit_max_wait_seconds: int = 15
     github_request_timeout_seconds: float = 20.0
+    rate_limit_resume_buffer_seconds: int = 2
 
     # Detection Engine
     enable_gitleaks: bool = True

@@ -6,10 +6,12 @@ import base64
 import csv
 import io
 import json
+import time
+from pathlib import Path
 
 import httpx
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import create_engine, inspect, select, text
 
 from app.core.security import rate_limiter
 from app.database.session import get_session_factory
@@ -433,3 +435,228 @@ def test_custom_rule_and_scan_cancel(client: TestClient, auth_headers: dict[str,
     cancel = client.post(f"/api/scans/{scan.id}/cancel", headers=auth_headers)
     assert cancel.status_code == 200
     assert cancel.json()["status"] == "cancelled"
+
+
+def _build_rate_limit_transport(
+    *,
+    env_secret_ghp: str,
+    fail_mode: str = "once",
+    reset_offset_seconds: int = 1,
+    retry_after_header: str = "20",
+    requested_paths: list[str] | None = None,
+) -> httpx.MockTransport:
+    env_content = f"APP_ENV=production\nGITHUB_DEPLOY_TOKEN={env_secret_ghp}\n"
+    notes_content = "Safe documentation file with no credentials.\n"
+    state = {"notes_429_count": 0, "allow_notes": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if requested_paths is not None:
+            requested_paths.append(path)
+        if path == "/graphql":
+            return httpx.Response(
+                200,
+                json={"data": {"repository": {"securityPolicyUrl": None, "owner": {"url": "https://github.com/acme-sec"}}}},
+            )
+        if path == "/repos/acme-sec/rl-repo":
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": "acme-sec/rl-repo",
+                    "html_url": "https://github.com/acme-sec/rl-repo",
+                    "default_branch": "main",
+                    "private": False,
+                },
+            )
+        if path == "/repos/acme-sec/rl-repo/git/trees/main":
+            return httpx.Response(
+                200,
+                json={
+                    "tree": [
+                        {"type": "blob", "path": "config/.env", "size": len(env_content)},
+                        {"type": "blob", "path": "docs/notes.txt", "size": len(notes_content)},
+                    ]
+                },
+            )
+        if path == "/repos/acme-sec/rl-repo/contents/config/.env":
+            return httpx.Response(
+                200,
+                json={"type": "file", "encoding": "base64", "size": len(env_content), "content": _b64(env_content)},
+            )
+        if path == "/repos/acme-sec/rl-repo/contents/docs/notes.txt":
+            if not state["allow_notes"]:
+                state["notes_429_count"] += 1
+                if fail_mode == "once":
+                    state["allow_notes"] = True
+                return httpx.Response(
+                    429,
+                    headers={
+                        "X-RateLimit-Remaining": "0",
+                        "X-RateLimit-Reset": str(int(time.time()) + reset_offset_seconds),
+                        "Retry-After": retry_after_header,
+                    },
+                    json={"message": "API rate limit exceeded"},
+                )
+            return httpx.Response(
+                200,
+                json={"type": "file", "encoding": "base64", "size": len(notes_content), "content": _b64(notes_content)},
+            )
+        return httpx.Response(404, json={"message": f"Unmocked path: {path}"})
+
+    transport = httpx.MockTransport(handler)
+    transport._test_state = state  # type: ignore[attr-defined]
+    return transport
+
+
+def test_auto_resume_on_rate_limit_preserves_checkpoint_and_completes(
+    client: TestClient, auth_headers: dict[str, str], monkeypatch
+):
+    from app.core.config import reset_settings_cache
+
+    monkeypatch.setenv("GHEI_RATE_LIMIT_RESUME_BUFFER_SECONDS", "0")
+    reset_settings_cache()
+
+    synth_ghp = "ghp_" + "SyntheticAutoResumeToken112233445566"
+    requested_paths: list[str] = []
+    client.app.state.github_transport = _build_rate_limit_transport(
+        env_secret_ghp=synth_ghp,
+        fail_mode="once",
+        reset_offset_seconds=1,
+        retry_after_header="20",
+        requested_paths=requested_paths,
+    )
+
+    resp = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={
+            "ad_hoc_targets": [{"target_type": "repo", "identifier": "acme-sec/rl-repo"}],
+            "scan_commits": False,
+            "auto_resume_on_rate_limit": True,
+            "max_resume_attempts": 2,
+        },
+    )
+    assert resp.status_code == 202
+    scan_id = resp.json()["id"]
+
+    initial = client.get(f"/api/scans/{scan_id}", headers=auth_headers).json()
+    assert initial["status"] in ("waiting_rate_limit", "queued", "running", "completed")
+    assert initial["auto_resume_on_rate_limit"] is True
+
+    deadline = time.monotonic() + 8.0
+    final_detail = initial
+    while time.monotonic() < deadline and final_detail["status"] != "completed":
+        time.sleep(0.15)
+        final_detail = client.get(f"/api/scans/{scan_id}", headers=auth_headers).json()
+
+    assert final_detail["status"] == "completed"
+    assert final_detail["resume_attempts"] == 1
+    assert final_detail["findings_new"] == 1
+    assert final_detail["files_scanned"] == 2
+    assert requested_paths.count("/repos/acme-sec/rl-repo/contents/config/.env") == 1
+    assert requested_paths.count("/repos/acme-sec/rl-repo/contents/docs/notes.txt") == 2
+
+
+def test_cancel_waiting_rate_limit_scan(client: TestClient, auth_headers: dict[str, str]):
+    synth_ghp = "ghp_" + "SyntheticWaitCancelToken112233445566"
+    client.app.state.github_transport = _build_rate_limit_transport(
+        env_secret_ghp=synth_ghp,
+        fail_mode="until_unblocked",
+        reset_offset_seconds=120,
+        retry_after_header="120",
+    )
+
+    resp = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={
+            "ad_hoc_targets": [{"target_type": "repo", "identifier": "acme-sec/rl-repo"}],
+            "scan_commits": False,
+            "auto_resume_on_rate_limit": True,
+            "max_resume_attempts": 3,
+        },
+    )
+    assert resp.status_code == 202
+    scan_id = resp.json()["id"]
+
+    waiting = client.get(f"/api/scans/{scan_id}", headers=auth_headers).json()
+    assert waiting["status"] == "waiting_rate_limit"
+    assert waiting["next_resume_at"] is not None
+
+    cancel = client.post(f"/api/scans/{scan_id}/cancel", headers=auth_headers)
+    assert cancel.status_code == 200
+    cancelled = cancel.json()
+    assert cancelled["status"] == "cancelled"
+    assert cancelled["next_resume_at"] is None
+
+
+def test_manual_resume_from_rate_limited_scan(client: TestClient, auth_headers: dict[str, str]):
+    synth_ghp = "ghp_" + "SyntheticManualResumeToken112233445566"
+    requested_paths: list[str] = []
+    transport = _build_rate_limit_transport(
+        env_secret_ghp=synth_ghp,
+        fail_mode="until_unblocked",
+        reset_offset_seconds=120,
+        retry_after_header="120",
+        requested_paths=requested_paths,
+    )
+    client.app.state.github_transport = transport
+
+    resp = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={
+            "ad_hoc_targets": [{"target_type": "repo", "identifier": "acme-sec/rl-repo"}],
+            "scan_commits": False,
+            "auto_resume_on_rate_limit": False,
+        },
+    )
+    assert resp.status_code == 202
+    scan_id = resp.json()["id"]
+
+    paused = client.get(f"/api/scans/{scan_id}", headers=auth_headers).json()
+    assert paused["status"] == "rate_limited"
+    assert paused["files_scanned"] == 1
+
+    # Unblock GitHub API and manually resume from checkpoint
+    transport._test_state["allow_notes"] = True  # type: ignore[attr-defined]
+    resumed = client.post(f"/api/scans/{scan_id}/resume", headers=auth_headers)
+    assert resumed.status_code == 202
+
+    detail = client.get(f"/api/scans/{scan_id}", headers=auth_headers).json()
+    assert detail["status"] == "completed"
+    assert detail["resume_attempts"] == 1
+    assert detail["files_scanned"] == 2
+    assert detail["findings_new"] == 1
+    assert requested_paths.count("/repos/acme-sec/rl-repo/contents/config/.env") == 1
+
+    # Completed scans cannot be resumed again
+    conflict = client.post(f"/api/scans/{scan_id}/resume", headers=auth_headers)
+    assert conflict.status_code == 409
+
+
+def test_additive_schema_migration_adds_rate_limit_columns(tmp_path: Path):
+    from app.database.session import _ensure_schema_columns
+
+    legacy_db = tmp_path / "legacy.db"
+    engine = create_engine(f"sqlite:///{legacy_db.as_posix()}", future=True)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE scans ("
+                "id VARCHAR(36) PRIMARY KEY, "
+                "scan_mode VARCHAR(32) NOT NULL, "
+                "status VARCHAR(32) NOT NULL)"
+            )
+        )
+    _ensure_schema_columns(engine)
+    cols = {col["name"] for col in inspect(engine).get_columns("scans")}
+    assert {
+        "auto_resume_on_rate_limit",
+        "rate_limit_reset_at",
+        "next_resume_at",
+        "resume_attempts",
+        "max_resume_attempts",
+        "resume_state",
+    }.issubset(cols)
+    engine.dispose()

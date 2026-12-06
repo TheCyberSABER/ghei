@@ -503,6 +503,7 @@ input:focus, select:focus, textarea:focus {
 
 .status-ok { background: rgba(34, 197, 94, 0.16); color: #86efac; }
 .status-warn { background: rgba(234, 179, 8, 0.16); color: #fde047; }
+.status-info { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; }
 .status-bad { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
 .status-neutral { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; }
 

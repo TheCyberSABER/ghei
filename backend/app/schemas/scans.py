@@ -27,6 +27,8 @@ class GlobalScanRequest(BaseModel):
     use_gitleaks: bool = True
     use_entropy: bool = True
     notify_on_findings: bool = True
+    auto_resume_on_rate_limit: bool = False
+    max_resume_attempts: int = Field(default=3, ge=1, le=10)
 
 
 class TargetedScanRequest(BaseModel):
@@ -39,6 +41,8 @@ class TargetedScanRequest(BaseModel):
     use_gitleaks: bool = True
     use_entropy: bool = True
     notify_on_findings: bool = True
+    auto_resume_on_rate_limit: bool = False
+    max_resume_attempts: int = Field(default=3, ge=1, le=10)
 
 
 class ScanRead(BaseModel):
@@ -57,6 +61,11 @@ class ScanRead(BaseModel):
     findings_new: int
     findings_deduplicated: int
     error_message: str | None
+    auto_resume_on_rate_limit: bool = False
+    rate_limit_reset_at: datetime | None = None
+    next_resume_at: datetime | None = None
+    resume_attempts: int = 0
+    max_resume_attempts: int = 3
     created_by: str
     created_at: datetime
     started_at: datetime | None

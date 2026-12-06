@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from sqlalchemy import create_engine, event, select, text
+from sqlalchemy import create_engine, event, inspect, select, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -63,6 +63,32 @@ def get_session_factory(settings: Settings | None = None) -> sessionmaker[Sessio
     return _sessionmaker_cache[cfg.database_url]
 
 
+def _ensure_schema_columns(engine: Engine) -> None:
+    """Apply idempotent additive column migrations for existing databases."""
+    inspector = inspect(engine)
+    if "scans" not in inspector.get_table_names():
+        return
+
+    existing_cols = {col["name"] for col in inspector.get_columns("scans")}
+    is_sqlite = engine.dialect.name == "sqlite"
+    migrations: list[tuple[str, str]] = [
+        ("auto_resume_on_rate_limit", "BOOLEAN NOT NULL DEFAULT 0" if is_sqlite else "BOOLEAN NOT NULL DEFAULT FALSE"),
+        ("rate_limit_reset_at", "DATETIME" if is_sqlite else "TIMESTAMPTZ"),
+        ("next_resume_at", "DATETIME" if is_sqlite else "TIMESTAMPTZ"),
+        ("resume_attempts", "INTEGER NOT NULL DEFAULT 0"),
+        ("max_resume_attempts", "INTEGER NOT NULL DEFAULT 3"),
+        ("resume_state", "JSON NOT NULL DEFAULT '{}'" if is_sqlite else "JSONB NOT NULL DEFAULT '{}'::jsonb"),
+    ]
+    missing = [(name, ddl) for name, ddl in migrations if name not in existing_cols]
+    if not missing:
+        return
+
+    with engine.begin() as conn:
+        for col_name, col_ddl in missing:
+            conn.execute(text(f"ALTER TABLE scans ADD COLUMN {col_name} {col_ddl}"))
+            logger.info("Applied schema migration: added scans.%s", col_name)
+
+
 def get_db() -> Generator[Session, None, None]:
     """FastAPI dependency yielding a transactional database session."""
     factory = get_session_factory()
@@ -83,6 +109,7 @@ def init_db(settings: Settings | None = None) -> None:
 
     engine = build_engine(cfg.database_url)
     Base.metadata.create_all(bind=engine)
+    _ensure_schema_columns(engine)
 
     factory = get_session_factory(cfg)
     with factory() as db:
