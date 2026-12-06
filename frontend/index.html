@@ -63,6 +63,7 @@
         <button type="button" class="nav-item" data-page="scans">Scan Center</button>
         <button type="button" class="nav-item" data-page="findings">Findings</button>
         <button type="button" class="nav-item" data-page="targets">Targets</button>
+        <button type="button" class="nav-item" data-page="bounties">Bug Bounties</button>
         <button type="button" class="nav-item" data-page="settings">Settings</button>
         <button type="button" class="nav-item" data-page="reports">Reports</button>
       </nav>
@@ -329,6 +330,141 @@
                 <h3>Configured Targets</h3>
               </div>
               <div id="targets-table-wrap" class="card-body table-wrap"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- BUG BOUNTIES PAGE -->
+        <section id="page-bounties" class="page">
+          <div class="two-col-grid">
+            <div class="card">
+              <div class="card-header">
+                <h3>Sync Public Bug Bounty Scopes</h3>
+                <span class="tag-pill">Authorized Public Programs</span>
+              </div>
+              <form id="bounty-sync-form" class="card-body stack-form">
+                <p class="muted small">
+                  Fetches public in-scope repositories and GitHub organizations published by HackerOne, Bugcrowd,
+                  Intigriti, and YesWeHack programs (or any custom public scope URL). Out-of-scope assets are excluded.
+                </p>
+                <div class="setting-status-grid" id="bounty-platform-stats"></div>
+                <div class="checkbox-row">
+                  <label><input type="checkbox" name="bounty-sync-platform" value="hackerone" checked /> HackerOne</label>
+                  <label><input type="checkbox" name="bounty-sync-platform" value="bugcrowd" checked /> Bugcrowd</label>
+                  <label><input type="checkbox" name="bounty-sync-platform" value="intigriti" checked /> Intigriti</label>
+                  <label><input type="checkbox" name="bounty-sync-platform" value="yeswehack" checked /> YesWeHack</label>
+                </div>
+                <label class="field">
+                  <span>Optional Custom Bug Bounty Feed / Program Scope URL (HTTPS)</span>
+                  <input id="bounty-custom-feed-url" type="url" placeholder="https://example.org/bounty-scope.json or https://..." />
+                </label>
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Custom Platform Label</span>
+                    <input id="bounty-custom-feed-platform" type="text" value="custom" placeholder="immunefi / federacy / vdp" />
+                  </label>
+                  <label class="field">
+                    <span>Custom Program Name (for plain text/HTML)</span>
+                    <input id="bounty-custom-feed-name" type="text" placeholder="Optional program name" />
+                  </label>
+                </div>
+                <button id="bounty-sync-btn" type="submit" class="btn btn-primary">Sync Bug Bounty Scopes</button>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3>Import Custom Program Scope</h3>
+                <span class="tag-pill">Any Platform / VDP</span>
+              </div>
+              <form id="bounty-custom-import-form" class="card-body stack-form">
+                <p class="muted small">
+                  Paste in-scope GitHub URLs or <code>owner/repo</code> lines from Immunefi, Code4rena, HackenProof,
+                  self-hosted VDPs, or any program page. Lines under an "Out of Scope" header are skipped.
+                </p>
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Platform Name</span>
+                    <input id="custom-bounty-platform" type="text" required value="custom" placeholder="immunefi / code4rena / hackerone" />
+                  </label>
+                  <label class="field">
+                    <span>Program Name</span>
+                    <input id="custom-bounty-name" type="text" required placeholder="e.g. Acme Open Source Bounty" />
+                  </label>
+                </div>
+                <div class="inline-fields">
+                  <label class="field">
+                    <span>Program / Disclosure URL</span>
+                    <input id="custom-bounty-url" type="url" placeholder="https://..." />
+                  </label>
+                  <label class="field">
+                    <span>Max Bounty (optional)</span>
+                    <input id="custom-bounty-max" type="text" placeholder="e.g. USD 10000" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>In-Scope GitHub URLs / Targets</span>
+                  <textarea id="custom-bounty-scope" rows="4" required placeholder="https://github.com/org/repo&#10;https://github.com/another-org&#10;org:some-github-org"></textarea>
+                </label>
+                <div class="checkbox-row">
+                  <label><input id="custom-bounty-offers" type="checkbox" checked /> Offers Monetary Bounty</label>
+                </div>
+                <button type="submit" class="btn btn-secondary">Extract &amp; Save Program Scope</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>In-Scope Bug Bounty GitHub Targets</h3>
+              <span id="bounty-assets-summary" class="muted small"></span>
+            </div>
+            <div class="card-body stack-form">
+              <form id="bounty-filter-form" class="filter-bar">
+                <select id="bounty-filter-platform">
+                  <option value="">All Platforms</option>
+                  <option value="hackerone">HackerOne</option>
+                  <option value="bugcrowd">Bugcrowd</option>
+                  <option value="intigriti">Intigriti</option>
+                  <option value="yeswehack">YesWeHack</option>
+                </select>
+                <select id="bounty-filter-type">
+                  <option value="">All Asset Types</option>
+                  <option value="repo">Repository (owner/repo)</option>
+                  <option value="org">Organization</option>
+                  <option value="user">User</option>
+                </select>
+                <input id="bounty-filter-search" type="search" placeholder="Filter by program or owner/repo..." />
+                <select id="bounty-filter-limit">
+                  <option value="50">Show 50</option>
+                  <option value="100">Show 100</option>
+                  <option value="200">Show 200</option>
+                </select>
+                <label class="checkbox-align"><input id="bounty-filter-bounty-only" type="checkbox" /> Bounty Only</label>
+                <label class="checkbox-align"><input id="bounty-filter-open-only" type="checkbox" checked /> Open Only</label>
+                <button type="submit" class="btn btn-secondary btn-sm">Apply</button>
+              </form>
+
+              <div class="auth-box">
+                <div class="button-row" style="align-items:center;justify-content:space-between;">
+                  <div class="checkbox-row">
+                    <label><input id="bounty-scan-auto-resume" type="checkbox" checked /> Auto-resume on GitHub rate limit</label>
+                    <label><input id="bounty-scan-commits" type="checkbox" checked /> Scan Recent Commits</label>
+                    <label class="checkbox-align">
+                      <span>Max Files/Repo:</span>
+                      <input id="bounty-scan-max-files" type="number" min="1" max="300" value="40" style="width:76px;padding:4px 8px;" />
+                    </label>
+                  </div>
+                  <div class="button-row">
+                    <button id="bounty-select-visible-btn" type="button" class="btn btn-ghost btn-sm">Toggle Select Visible</button>
+                    <button id="bounty-import-selected-btn" type="button" class="btn btn-secondary btn-sm">Import Selected Targets</button>
+                    <button id="bounty-scan-selected-btn" type="button" class="btn btn-primary btn-sm">Scan Selected Targets</button>
+                    <button id="bounty-scan-top-btn" type="button" class="btn btn-primary btn-sm">Scan Top 10 Filtered</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="bounty-assets-table-wrap" class="table-wrap"></div>
             </div>
           </div>
         </section>

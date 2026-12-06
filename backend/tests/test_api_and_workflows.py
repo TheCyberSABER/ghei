@@ -660,3 +660,209 @@ def test_additive_schema_migration_adds_rate_limit_columns(tmp_path: Path):
         "resume_state",
     }.issubset(cols)
     engine.dispose()
+
+
+def test_bounty_sync_parse_import_and_scan_with_disclosure_link(
+    client: TestClient, auth_headers: dict[str, str]
+):
+    synth_bounty_ghp = "ghp_" + "SyntheticBountyRepoToken998877665544"
+    env_content = f"APP_ENV=staging\nSERVICE_TOKEN={synth_bounty_ghp}\n"
+
+    feed_state = {"drop_extra_h1": False}
+
+    def bounty_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/hackerone_data.json"):
+            in_scope = [
+                {
+                    "asset_identifier": "https://github.com/omacom/omarchy/tree/main",
+                    "asset_type": "SOURCE_CODE",
+                    "eligible_for_bounty": True,
+                    "eligible_for_submission": True,
+                    "max_severity": "critical",
+                },
+                {
+                    "asset_identifier": "https://github.com/blocked-sub/not-eligible",
+                    "asset_type": "SOURCE_CODE",
+                    "eligible_for_bounty": False,
+                    "eligible_for_submission": False,
+                },
+            ]
+            if not feed_state["drop_extra_h1"]:
+                in_scope.append(
+                    {
+                        "asset_identifier": "https://github.com/omacom/temp-scope",
+                        "asset_type": "SOURCE_CODE",
+                        "eligible_for_bounty": True,
+                        "eligible_for_submission": True,
+                    }
+                )
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "Omarchy",
+                        "handle": "omarchy",
+                        "url": "https://hackerone.com/omarchy",
+                        "offers_bounties": True,
+                        "submission_state": "open",
+                        "targets": {
+                            "in_scope": in_scope,
+                            "out_of_scope": [
+                                {
+                                    "asset_identifier": "https://github.com/secret-oos/do-not-scan",
+                                    "asset_type": "SOURCE_CODE",
+                                }
+                            ],
+                        },
+                    }
+                ],
+            )
+        if url.endswith("/bugcrowd_data.json"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "name": "Aiven Managed Bug Bounty",
+                        "url": "https://bugcrowd.com/engagements/aiven-mbb-og",
+                        "max_payout": 25000,
+                        "targets": {
+                            "in_scope": [
+                                {"type": "other", "target": "https://github.com/Aiven-Open", "uri": "https://github.com/Aiven-Open"}
+                            ],
+                            "out_of_scope": [{"target": "https://github.com/aiven-oos/excluded"}],
+                        },
+                    }
+                ],
+            )
+        if url == "https://bounty-feed.example/immunefi.json":
+            return httpx.Response(
+                200,
+                text="Programs:\n- https://github.com/defi-proto/vault-contracts.git\n",
+            )
+        return httpx.Response(404, json={"message": "Not found"})
+
+    def github_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/repos/omacom/omarchy":
+            return httpx.Response(
+                200,
+                json={
+                    "full_name": "omacom/omarchy",
+                    "html_url": "https://github.com/omacom/omarchy",
+                    "default_branch": "main",
+                    "private": False,
+                },
+            )
+        if path == "/repos/omacom/omarchy/git/trees/main":
+            return httpx.Response(200, json={"tree": [{"type": "blob", "path": "config/.env", "size": len(env_content)}]})
+        if path == "/repos/omacom/omarchy/contents/config/.env":
+            return httpx.Response(
+                200,
+                json={"type": "file", "encoding": "base64", "size": len(env_content), "content": _b64(env_content)},
+            )
+        if path == "/orgs/Aiven-Open/repos":
+            return httpx.Response(404, json={"message": "Not Found"})
+        if path == "/users/Aiven-Open/repos":
+            return httpx.Response(200, json=[])
+        return httpx.Response(404, json={"message": f"Unmocked path: {path}"})
+
+    client.app.state.bounty_transport = httpx.MockTransport(bounty_handler)
+    client.app.state.github_transport = httpx.MockTransport(github_handler)
+
+    sync_resp = client.post(
+        "/api/bounties/sync",
+        headers=auth_headers,
+        json={
+            "platforms": ["hackerone", "bugcrowd"],
+            "custom_feed_url": "https://bounty-feed.example/immunefi.json",
+            "custom_platform": "immunefi",
+            "custom_program_name": "DeFi Protocol",
+        },
+    )
+    assert sync_resp.status_code == 200
+    sync_data = sync_resp.json()
+    assert set(sync_data["platforms_synced"]) == {"hackerone", "bugcrowd", "immunefi"}
+    assert sync_data["assets_upserted"] == 4
+
+    assets_resp = client.get("/api/bounties/assets", headers=auth_headers)
+    assert assets_resp.status_code == 200
+    idents = {item["identifier"] for item in assets_resp.json()["items"]}
+    assert "omacom/omarchy" in idents
+    assert "Aiven-Open" in idents
+    assert "defi-proto/vault-contracts" in idents
+    assert "secret-oos/do-not-scan" not in idents
+    assert "aiven-oos/excluded" not in idents
+    assert "blocked-sub/not-eligible" not in idents
+
+    # Re-sync marks removed HackerOne assets out of scope automatically
+    feed_state["drop_extra_h1"] = True
+    resync = client.post(
+        "/api/bounties/sync",
+        headers=auth_headers,
+        json={"platforms": ["hackerone"]},
+    )
+    assert resync.status_code == 200
+    h1_after = client.get("/api/bounties/assets?platform=hackerone", headers=auth_headers).json()["items"]
+    assert [i["identifier"] for i in h1_after] == ["omacom/omarchy"]
+
+    # Import & scan omacom/omarchy + verify org->user 404 fallback on Aiven-Open in same batch
+    omarchy_asset_id = h1_after[0]["id"]
+    aiven_assets = client.get("/api/bounties/assets?platform=bugcrowd", headers=auth_headers).json()["items"]
+    aiven_asset_id = aiven_assets[0]["id"]
+
+    scan_resp = client.post(
+        "/api/bounties/scan",
+        headers=auth_headers,
+        json={
+            "asset_ids": [omarchy_asset_id, aiven_asset_id],
+            "scan_commits": False,
+            "auto_resume_on_rate_limit": True,
+        },
+    )
+    assert scan_resp.status_code == 202
+    scan_detail = client.get(f"/api/scans/{scan_resp.json()['id']}", headers=auth_headers).json()
+    assert scan_detail["status"] == "completed"
+    assert scan_detail["findings_new"] == 1
+
+    # Finding automatically gets HackerOne program URL in disclosure_channel.security_policy_url
+    findings = client.get("/api/findings?repository=omacom/omarchy", headers=auth_headers).json()["items"]
+    assert len(findings) == 1
+    assert synth_bounty_ghp not in json.dumps(findings[0])
+    assert findings[0]["disclosure_channel"]["security_policy_url"] == "https://hackerone.com/omarchy"
+
+
+def test_custom_bounty_import_and_ssrf_url_blocking(client: TestClient, auth_headers: dict[str, str]):
+    imp = client.post(
+        "/api/bounties/import-custom",
+        headers=auth_headers,
+        json={
+            "platform": "code4rena",
+            "program_name": "Acme Protocol Audit",
+            "program_url": "https://code4rena.com/audits/acme",
+            "offers_bounties": True,
+            "max_bounty": "USDC 50000",
+            "scope_text": (
+                "In Scope:\n"
+                "- https://github.com/acme-bounty/core/tree/main/contracts\n"
+                "- git@github.com:acme-bounty/sdk.git\n"
+                "org:acme-org\n"
+                "Out of Scope:\n"
+                "acme/excluded-repo\n"
+                "https://github.com/acme/excluded-by-url\n"
+            ),
+        },
+    )
+    assert imp.status_code == 201
+    data = imp.json()
+    idents = {a["identifier"] for a in data["assets"]}
+    assert idents == {"acme-bounty/core", "acme-bounty/sdk", "acme-org"}
+
+    # Private / metadata / loopback URLs must be rejected for custom feeds
+    for bad_url in ("http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:8000/secret", "ftp://example.com/a"):
+        bad = client.post(
+            "/api/bounties/sync",
+            headers=auth_headers,
+            json={"platforms": [], "custom_feed_url": bad_url},
+        )
+        assert bad.status_code == 400

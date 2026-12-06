@@ -12,7 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, findings, health, reports, rules, scans, settings as settings_api, targets
+from app.api import auth, bounties, findings, health, reports, rules, scans, settings as settings_api, targets
 from app.core.config import Settings, get_settings
 from app.core.logging_config import configure_logging
 from app.core.redaction import RedactionEngine
@@ -67,6 +67,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
 
     app.state.github_transport = None
     app.state.notification_transport = None
+    app.state.bounty_transport = None
 
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RateLimitMiddleware)
@@ -112,6 +113,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     app.include_router(scans.router)
     app.include_router(findings.router)
     app.include_router(targets.router)
+    app.include_router(bounties.router)
     app.include_router(rules.router)
     app.include_router(settings_api.router)
     app.include_router(reports.router)

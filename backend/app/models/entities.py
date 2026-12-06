@@ -236,3 +236,57 @@ class AuditLog(Base):
     resource_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     details: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
     ip_address: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class BugBountyProgram(Base):
+    """Public bug bounty or VDP program synchronized from platform scope feeds."""
+
+    __tablename__ = "bug_bounty_programs"
+    __table_args__ = (UniqueConstraint("platform", "program_handle", name="uq_bounty_platform_handle"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    platform: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    program_handle: Mapped[str] = mapped_column(String(191), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    program_url: Mapped[str] = mapped_column(String(512), nullable=False, default="")
+    offers_bounties: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    min_bounty: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    max_bounty: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    submission_state: Mapped[str] = mapped_column(String(32), nullable=False, default="open")
+    managed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    source_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    last_synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    assets: Mapped[list["BugBountyAsset"]] = relationship(
+        "BugBountyAsset",
+        back_populates="program",
+        cascade="all, delete-orphan",
+    )
+
+
+class BugBountyAsset(Base):
+    """Normalized in-scope GitHub repository or organization extracted from a bug bounty program."""
+
+    __tablename__ = "bug_bounty_assets"
+    __table_args__ = (UniqueConstraint("program_id", "target_type", "identifier", name="uq_bounty_program_target"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_uuid)
+    program_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("bug_bounty_programs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    platform: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    raw_identifier: Mapped[str] = mapped_column(String(512), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    identifier: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    asset_type: Mapped[str] = mapped_column(String(64), nullable=False, default="SOURCE_CODE")
+    eligible_for_bounty: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    max_severity: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    instruction: Mapped[str | None] = mapped_column(Text, nullable=True)
+    in_scope: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    target_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("targets.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    program: Mapped["BugBountyProgram"] = relationship("BugBountyProgram", back_populates="assets")

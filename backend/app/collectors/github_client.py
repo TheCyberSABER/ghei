@@ -263,12 +263,17 @@ class GitHubClient:
         return resp.json(), self.has_next_page(resp)
 
     async def list_org_repositories(self, org: str, *, page: int = 1, per_page: int = 50) -> tuple[list[dict[str, Any]], bool]:
-        resp = await self._request(
-            "GET",
-            f"/orgs/{org}/repos",
-            params={"type": "all" if self.is_authenticated else "public", "sort": "updated", "page": page, "per_page": min(100, per_page)},
-        )
-        return resp.json(), self.has_next_page(resp)
+        try:
+            resp = await self._request(
+                "GET",
+                f"/orgs/{org}/repos",
+                params={"type": "all" if self.is_authenticated else "public", "sort": "updated", "page": page, "per_page": min(100, per_page)},
+            )
+            return resp.json(), self.has_next_page(resp)
+        except GitHubAPIError as exc:
+            if exc.status_code == 404:
+                return await self.list_user_repositories(org, page=page, per_page=per_page)
+            raise
 
     async def list_authenticated_repositories(self, *, page: int = 1, per_page: int = 50) -> tuple[list[dict[str, Any]], bool]:
         """List repositories visible to the authenticated token (only when allow_private is enabled)."""

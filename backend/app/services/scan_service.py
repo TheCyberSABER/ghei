@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.collectors.github_client import (
@@ -27,6 +27,8 @@ from app.detection.gitleaks import GitleaksScanner
 from app.findings.service import FindingService
 from app.models.entities import (
     AuditLog,
+    BugBountyAsset,
+    BugBountyProgram,
     DetectionRule,
     Finding,
     Scan,
@@ -607,7 +609,12 @@ class ScanOrchestrator:
             self._update_progress(scan_id, f"Analyzing {full_name}:{file_path}", files_scanned=1)
             if full_name not in disclosure_cache:
                 gql = await client.get_disclosure_metadata_graphql(owner, repo_name)
-                disclosure_cache[full_name] = gql or {}
+                gql_meta_entry = dict(gql or {})
+                if not gql_meta_entry.get("securityPolicyUrl"):
+                    bounty_url = self._resolve_bounty_disclosure_url(full_name, owner)
+                    if bounty_url:
+                        gql_meta_entry["securityPolicyUrl"] = bounty_url
+                disclosure_cache[full_name] = gql_meta_entry
                 state["disclosure_cache"] = disclosure_cache
                 self._save_resume_state(scan_id, state)
             gql_meta = disclosure_cache[full_name]
@@ -788,7 +795,11 @@ class ScanOrchestrator:
             is_private = bool(repo_data.get("private", False))
 
             if full_name not in gql_cache:
-                gql_meta = await client.get_disclosure_metadata_graphql(owner, repo_name) or {}
+                gql_meta = dict(await client.get_disclosure_metadata_graphql(owner, repo_name) or {})
+                if not gql_meta.get("securityPolicyUrl"):
+                    bounty_url = self._resolve_bounty_disclosure_url(full_name, owner)
+                    if bounty_url:
+                        gql_meta["securityPolicyUrl"] = bounty_url
                 gql_cache[full_name] = gql_meta
                 state["gql_cache"] = gql_cache
                 self._save_resume_state(scan_id, state)
@@ -1020,6 +1031,20 @@ class ScanOrchestrator:
                 if res.get("telegram") or res.get("discord"):
                     finding.notified_at = _utcnow()
                     db.commit()
+
+    def _resolve_bounty_disclosure_url(self, repo_full_name: str, owner: str) -> str | None:
+        with self.session_factory() as db:
+            row = db.execute(
+                select(BugBountyProgram.program_url)
+                .join(BugBountyAsset, BugBountyAsset.program_id == BugBountyProgram.id)
+                .where(
+                    BugBountyAsset.in_scope.is_(True),
+                    BugBountyProgram.program_url != "",
+                    func.lower(BugBountyAsset.identifier).in_([repo_full_name.lower(), owner.lower()]),
+                )
+                .order_by(BugBountyProgram.offers_bounties.desc(), BugBountyProgram.last_synced_at.desc())
+            ).first()
+            return str(row[0]) if row and row[0] else None
 
     def _get_resume_state(self, scan_id: str) -> dict[str, Any]:
         with self.session_factory() as db:
