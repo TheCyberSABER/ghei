@@ -866,3 +866,56 @@ def test_custom_bounty_import_and_ssrf_url_blocking(client: TestClient, auth_hea
             json={"platforms": [], "custom_feed_url": bad_url},
         )
         assert bad.status_code == 400
+
+
+def test_live_monitor_endpoint_returns_events_rate_limit_and_findings(
+    client: TestClient, auth_headers: dict[str, str]
+):
+    client.cookies.clear()
+    unauth = client.get("/api/scans/live")
+    assert unauth.status_code == 401
+
+    synth_ghp = "ghp_" + "SyntheticLiveMonitorToken9988776655"
+    client.app.state.github_transport = _build_rate_limit_transport(
+        env_secret_ghp=synth_ghp,
+        fail_mode="until_unblocked",
+        reset_offset_seconds=180,
+        retry_after_header="180",
+    )
+
+    resp = client.post(
+        "/api/scans/targeted",
+        headers=auth_headers,
+        json={
+            "ad_hoc_targets": [{"target_type": "repo", "identifier": "acme-sec/rl-repo"}],
+            "scan_commits": False,
+            "auto_resume_on_rate_limit": True,
+            "max_resume_attempts": 2,
+        },
+    )
+    assert resp.status_code == 202
+    scan_id = resp.json()["id"]
+
+    live_resp = client.get("/api/scans/live", headers=auth_headers)
+    assert live_resp.status_code == 200
+    live = live_resp.json()
+    assert synth_ghp not in json.dumps(live)
+    assert live["summary"]["active_count"] == 1
+    assert live["summary"]["waiting_rate_limit_count"] == 1
+    assert live["github_rate_limit"]["remaining"] == 0
+    assert len(live["active_scans"]) == 1
+    assert live["active_scans"][0]["id"] == scan_id
+    assert live["active_scans"][0]["seconds_until_resume"] > 0
+    assert len(live["active_scans"][0]["events"]) >= 2
+    assert len(live["feed_events"]) >= 2
+    assert len(live["recent_findings"]) >= 1
+    assert live["recent_findings"][0]["repository_full_name"] == "acme-sec/rl-repo"
+
+    # Cancelling moves scan out of active_scans into recent_scans cleanly
+    cancel = client.post(f"/api/scans/{scan_id}/cancel", headers=auth_headers)
+    assert cancel.status_code == 200
+
+    live_after = client.get("/api/scans/live", headers=auth_headers).json()
+    assert live_after["summary"]["active_count"] == 0
+    assert len(live_after["active_scans"]) == 0
+    assert any(s["id"] == scan_id and s["status"] == "cancelled" for s in live_after["recent_scans"])

@@ -3,7 +3,12 @@ import { api } from "./api.js";
 const state = {
   user: null,
   currentPage: "overview",
+  overviewTab: "summary",
   scanPollTimer: null,
+  livePollTimer: null,
+  liveCountdownTimer: null,
+  livePaused: false,
+  lastLiveData: null,
 };
 
 /** Safe DOM builder using textContent by default to prevent DOM XSS. */
@@ -52,6 +57,7 @@ function showToast(message, isError = false) {
 
 function showLoginScreen() {
   stopScanPolling();
+  stopLivePolling();
   const backendField = document.getElementById("backend-url-field");
   const backendInput = document.getElementById("login-api-url");
   if (api.needsBackendConfig) {
@@ -80,10 +86,37 @@ function stopScanPolling() {
   }
 }
 
+function stopLivePolling() {
+  if (state.livePollTimer) {
+    clearTimeout(state.livePollTimer);
+    state.livePollTimer = null;
+  }
+  if (state.liveCountdownTimer) {
+    clearInterval(state.liveCountdownTimer);
+    state.liveCountdownTimer = null;
+  }
+}
+
+function formatDurationSeconds(totalSeconds) {
+  const s = Math.max(0, Math.floor(totalSeconds || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+  return `${String(mins).padStart(2, "0")}m ${String(secs).padStart(2, "0")}s`;
+}
+
+function formatShortTime(iso) {
+  if (!iso) return "--:--:--";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleTimeString();
+}
+
 function switchPage(pageName) {
   state.currentPage = pageName;
   const titles = {
     overview: "Overview",
+    live: "Live Monitor",
     scans: "Scan Center",
     findings: "Findings",
     targets: "Targets",
@@ -103,7 +136,30 @@ function switchPage(pageName) {
   if (pageName !== "scans") {
     stopScanPolling();
   }
+  if (pageName !== "live" && pageName !== "overview") {
+    stopLivePolling();
+  }
   loadPage(pageName);
+}
+
+function switchOverviewTab(tabName) {
+  state.overviewTab = tabName === "live" ? "live" : "summary";
+  document.querySelectorAll("[data-overview-tab]").forEach((btn) => {
+    const active = btn.dataset.overviewTab === state.overviewTab;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  const sumPane = document.getElementById("overview-pane-summary");
+  const livePane = document.getElementById("overview-pane-live");
+  if (sumPane) sumPane.classList.toggle("active", state.overviewTab === "summary");
+  if (livePane) livePane.classList.toggle("active", state.overviewTab === "live");
+
+  if (state.overviewTab === "live") {
+    if (state.lastLiveData) {
+      renderLiveMonitor(document.getElementById("overview-live-root"), state.lastLiveData);
+    }
+    triggerLiveRefreshNow();
+  }
 }
 
 async function refreshHealth() {
@@ -123,6 +179,7 @@ async function loadPage(pageName) {
   await refreshHealth();
   try {
     if (pageName === "overview") await loadOverview();
+    else if (pageName === "live") await loadLiveMonitorPage();
     else if (pageName === "scans") await loadScanCenter();
     else if (pageName === "findings") await loadFindings();
     else if (pageName === "targets") await loadTargets();
@@ -140,7 +197,17 @@ async function loadPage(pageName) {
 
 /* ==================== OVERVIEW ==================== */
 async function loadOverview() {
-  const summary = await api.request("/api/reports/summary");
+  const [summary, liveData] = await Promise.all([
+    api.request("/api/reports/summary"),
+    api.request("/api/scans/live"),
+  ]);
+  state.lastLiveData = liveData;
+  updateLiveIndicators(liveData);
+  if (state.overviewTab === "live") {
+    renderLiveMonitor(document.getElementById("overview-live-root"), liveData);
+  }
+  ensureLivePolling();
+
   const kpiGrid = document.getElementById("overview-kpis");
   clear(kpiGrid);
 
@@ -237,6 +304,521 @@ async function loadOverview() {
     ul.appendChild(li);
   }
   limitsEl.appendChild(ul);
+}
+
+/* ==================== LIVE MONITOR (DYNAMIC OVERVIEW SUB-TAB & FULL TAB) ==================== */
+function updateLiveIndicators(liveData) {
+  const summary = (liveData && liveData.summary) || {
+    active_count: 0,
+    running_count: 0,
+    queued_count: 0,
+    waiting_rate_limit_count: 0,
+  };
+  const isRunning = summary.running_count > 0 || summary.queued_count > 0;
+  const isWaiting = !isRunning && summary.waiting_rate_limit_count > 0;
+
+  const dotClass = isRunning ? "live-dot running" : (isWaiting ? "live-dot waiting" : "live-dot idle");
+  ["sidebar-live-dot", "overview-live-dot"].forEach((id) => {
+    const node = document.getElementById(id);
+    if (node) node.className = dotClass;
+  });
+  ["sidebar-live-badge", "overview-live-badge"].forEach((id) => {
+    const badge = document.getElementById(id);
+    if (!badge) return;
+    if (summary.active_count > 0) {
+      badge.textContent = String(summary.active_count);
+      badge.className = isWaiting ? "live-nav-badge waiting" : "live-nav-badge";
+    } else {
+      badge.className = "live-nav-badge hidden";
+    }
+  });
+
+  const banner = document.getElementById("overview-live-banner");
+  if (!banner) return;
+  clear(banner);
+  if (summary.active_count > 0 && liveData.active_scans && liveData.active_scans.length) {
+    const head = liveData.active_scans[0];
+    banner.className = isWaiting ? "live-banner-strip is-waiting" : "live-banner-strip";
+    banner.appendChild(
+      el("div", { style: "display:flex;align-items:center;gap:10px;flex:1;min-width:240px" }, [
+        el("span", { class: dotClass }),
+        el("div", {}, [
+          el("div", { class: "small" }, [
+            el("strong", {}, isWaiting ? "WAITING RATE LIMIT: " : "SCANNING LIVE: "),
+            head.progress_message,
+          ]),
+          el(
+            "div",
+            { class: "muted small" },
+            `${summary.active_count} active · ${head.files_scanned} files · ${head.commits_scanned} commits · ${head.findings_new} new findings`
+          ),
+        ]),
+      ])
+    );
+    banner.appendChild(
+      el("div", { class: "button-row" }, [
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: () => switchOverviewTab("live"),
+          },
+          "Watch Live Inside Overview"
+        ),
+        el(
+          "button",
+          {
+            type: "button",
+            class: "btn btn-secondary btn-sm",
+            onClick: () => switchPage("live"),
+          },
+          "Full Monitor"
+        ),
+      ])
+    );
+  } else {
+    banner.className = "live-banner-strip hidden";
+  }
+}
+
+function updateLiveCountdowns() {
+  const nowMs = Date.now();
+  document.querySelectorAll("[data-countdown-target]").forEach((node) => {
+    const targetIso = node.dataset.countdownTarget;
+    if (!targetIso) return;
+    const diffSec = Math.max(0, Math.floor((new Date(targetIso).getTime() - nowMs) / 1000));
+    node.textContent = `Resuming in ${formatDurationSeconds(diffSec)}`;
+  });
+  document.querySelectorAll("[data-elapsed-start]").forEach((node) => {
+    const startIso = node.dataset.elapsedStart;
+    if (!startIso) return;
+    const diffSec = Math.max(0, Math.floor((nowMs - new Date(startIso).getTime()) / 1000));
+    node.textContent = `${formatDurationSeconds(diffSec)} elapsed`;
+  });
+}
+
+function startLiveCountdownTicker() {
+  if (!state.liveCountdownTimer) {
+    state.liveCountdownTimer = setInterval(updateLiveCountdowns, 1000);
+  }
+}
+
+function ensureLivePolling() {
+  startLiveCountdownTicker();
+  if (state.livePollTimer || state.livePaused) return;
+  const activeCount = state.lastLiveData && state.lastLiveData.summary ? state.lastLiveData.summary.active_count : 0;
+  const viewingLive = state.currentPage === "live" || (state.currentPage === "overview" && state.overviewTab === "live");
+  const delayMs = activeCount > 0 ? (viewingLive ? 1200 : 2500) : (viewingLive ? 3500 : 9000);
+  state.livePollTimer = setTimeout(pollLiveOnce, delayMs);
+}
+
+async function triggerLiveRefreshNow() {
+  if (state.livePollTimer) {
+    clearTimeout(state.livePollTimer);
+    state.livePollTimer = null;
+  }
+  await pollLiveOnce();
+}
+
+async function pollLiveOnce() {
+  state.livePollTimer = null;
+  const loginVisible = !document.getElementById("login-screen").classList.contains("hidden");
+  if (loginVisible || state.livePaused) return;
+  if (state.currentPage !== "live" && state.currentPage !== "overview") return;
+
+  try {
+    const liveData = await api.request("/api/scans/live");
+    state.lastLiveData = liveData;
+    updateLiveIndicators(liveData);
+    if (state.currentPage === "live") {
+      renderLiveMonitor(document.getElementById("live-page-root"), liveData);
+    } else if (state.currentPage === "overview" && state.overviewTab === "live") {
+      renderLiveMonitor(document.getElementById("overview-live-root"), liveData);
+    }
+    ensureLivePolling();
+  } catch (err) {
+    if (err && err.status === 401) {
+      showLoginScreen();
+    } else {
+      ensureLivePolling();
+    }
+  }
+}
+
+async function loadLiveMonitorPage() {
+  const liveData = await api.request("/api/scans/live");
+  state.lastLiveData = liveData;
+  updateLiveIndicators(liveData);
+  renderLiveMonitor(document.getElementById("live-page-root"), liveData);
+  ensureLivePolling();
+}
+
+function renderLiveMonitor(containerEl, data) {
+  if (!containerEl || !data) return;
+
+  // Preserve terminal scroll position smoothly
+  const existingTerm = containerEl.querySelector(".live-terminal");
+  const wasNearBottom = existingTerm
+    ? (existingTerm.scrollHeight - existingTerm.scrollTop - existingTerm.clientHeight) < 36
+    : true;
+
+  clear(containerEl);
+
+  const summary = data.summary || {};
+  const isRunning = (summary.running_count || 0) > 0 || (summary.queued_count || 0) > 0;
+  const isWaiting = !isRunning && (summary.waiting_rate_limit_count || 0) > 0;
+  const heroStateClass = isRunning ? "is-running" : (isWaiting ? "is-waiting" : "is-idle");
+
+  // 1. Hero status bar + Radar + GitHub API Quota meter + Quick controls
+  const rl = data.github_rate_limit || {};
+  const hasRl = rl.remaining !== null && rl.remaining !== undefined && rl.limit;
+  const rlPct = hasRl ? Math.max(0, Math.min(100, Math.round((rl.remaining / rl.limit) * 100))) : 0;
+
+  const quotaNode = el("div", { class: "quota-box" }, [
+    el("div", { class: "bar-meta" }, [
+      el("span", { class: "muted small" }, "GitHub API Quota"),
+      el("strong", { class: "small" }, hasRl ? `${rl.remaining} / ${rl.limit}` : "Awaiting call"),
+    ]),
+    el("div", { class: "quota-track" }, [
+      el("div", { class: "quota-fill", style: `width:${hasRl ? rlPct : 100}%;opacity:${hasRl ? 1 : 0.25}` }),
+    ]),
+    el(
+      "div",
+      { class: "muted small", style: "margin-top:4px;font-size:0.74rem" },
+      rl.reset_at ? `Resets: ${formatShortTime(rl.reset_at)}` : "Tracked automatically during scans"
+    ),
+  ]);
+
+  const heroTitle = isRunning
+    ? `Scanning Live (${summary.running_count} running${summary.queued_count ? `, ${summary.queued_count} queued` : ""})`
+    : (isWaiting
+      ? `Waiting for GitHub Rate-Limit Reset (${summary.waiting_rate_limit_count})`
+      : "Scanner Ready — Idle");
+  const heroSubtitle = isRunning
+    ? "Live telemetry updating every 1.2s · Redacted secrets stream automatically"
+    : (isWaiting
+      ? "Checkpoints saved · Auto-resume timer active"
+      : `Last checked ${formatShortTime(data.server_time)} · Launch a bug bounty or targeted scan anytime`);
+
+  const heroCard = el("div", { class: `live-hero-card ${heroStateClass}` }, [
+    el("div", { class: "live-hero-left" }, [
+      el("div", { class: "live-radar", "aria-hidden": "true" }, [
+        el("div", { class: "live-radar-sweep" }),
+        el("div", { class: "live-radar-core" }),
+      ]),
+      el("div", {}, [
+        el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" }, [
+          el("h3", { style: "margin:0;font-size:1.08rem" }, heroTitle),
+          el(
+            "span",
+            { class: `status-pill ${isRunning ? "status-ok" : (isWaiting ? "status-warn" : "status-neutral")}` },
+            state.livePaused ? "PAUSED" : (isRunning ? "LIVE" : (isWaiting ? "AUTO-WAIT" : "IDLE"))
+          ),
+        ]),
+        el("div", { class: "muted small", style: "margin-top:4px" }, heroSubtitle),
+      ]),
+    ]),
+    el("div", { class: "live-hero-controls" }, [
+      quotaNode,
+      el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-secondary btn-sm",
+          onClick: () => {
+            state.livePaused = !state.livePaused;
+            if (!state.livePaused) triggerLiveRefreshNow();
+            else renderLiveMonitor(containerEl, data);
+          },
+        },
+        state.livePaused ? "Resume Feed" : "Pause Feed"
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-primary btn-sm",
+          onClick: () => switchPage("bounties"),
+        },
+        "Scan Bug Bounties"
+      ),
+      el(
+        "button",
+        {
+          type: "button",
+          class: "btn btn-secondary btn-sm",
+          onClick: () => switchPage("scans"),
+        },
+        "New Scan"
+      ),
+    ]),
+  ]);
+  containerEl.appendChild(heroCard);
+
+  // 2. Live Metric Cards
+  const totalFpm = (data.active_scans || []).reduce((acc, item) => acc + (item.files_per_minute || 0), 0);
+  const kpiCards = [
+    ["Active Queue", summary.active_count || 0, `${summary.running_count || 0} run · ${summary.waiting_rate_limit_count || 0} wait`, "tone-green"],
+    ["Items Discovered", summary.active_items_discovered || 0, "Repos & candidate files", "tone-sky"],
+    ["Files Inspected", summary.active_files_scanned || 0, `${totalFpm.toFixed(1)} files/min`, "tone-sky"],
+    ["Commits Checked", summary.active_commits_scanned || 0, "Incremental diff checks", "tone-amber"],
+    ["New Secrets Caught", summary.active_findings_new || 0, `${(data.recent_findings || []).length} recent total`, "tone-red"],
+  ];
+  const kpiGrid = el("div", { class: "live-kpi-grid" });
+  for (const [label, val, sub, tone] of kpiCards) {
+    kpiGrid.appendChild(
+      el("div", { class: `live-kpi-card ${tone}` }, [
+        el("div", { class: "kpi-label" }, label),
+        el("div", { class: "kpi-value" }, String(val)),
+        el("div", { class: "live-kpi-sub" }, sub),
+      ])
+    );
+  }
+  containerEl.appendChild(kpiGrid);
+
+  // 3. Active & Waiting Scans Pipeline Cards
+  const activeCard = el("div", { class: "card" }, [
+    el("div", { class: "card-header" }, [
+      el("h3", {}, "Active & Waiting Scans"),
+      el("span", { class: "tag-pill" }, `${(data.active_scans || []).length} active`),
+    ]),
+  ]);
+  const activeBody = el("div", { class: "card-body" });
+  if (!data.active_scans || !data.active_scans.length) {
+    activeBody.appendChild(
+      el("div", { class: "subcard", style: "display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px" }, [
+        el("div", {}, [
+          el("strong", {}, "No active scans running right now."),
+          el("div", { class: "muted small" }, "Launch a scan from Bug Bounties or Scan Center to watch real-time file inspection here."),
+        ]),
+        el("div", { class: "button-row" }, [
+          el("button", { type: "button", class: "btn btn-primary btn-sm", onClick: () => switchPage("bounties") }, "Browse Bug Bounties"),
+          el("button", { type: "button", class: "btn btn-secondary btn-sm", onClick: () => switchPage("scans") }, "Open Scan Center"),
+        ]),
+      ])
+    );
+  } else {
+    const listWrap = el("div", { class: "live-scan-card-list" });
+    for (const s of data.active_scans) {
+      const scanRunning = s.status === "running";
+      const scanWaiting = s.status === "waiting_rate_limit";
+
+      const actionBtns = [];
+      if (scanWaiting) {
+        actionBtns.push(
+          el("button", {
+            type: "button",
+            class: "btn btn-secondary btn-sm",
+            onClick: async () => {
+              try {
+                await api.request(`/api/scans/${s.id}/resume`, { method: "POST" });
+                showToast("Manual resume triggered.");
+                triggerLiveRefreshNow();
+              } catch (err) {
+                showToast(err.message, true);
+              }
+            },
+          }, "Resume Now")
+        );
+      }
+      actionBtns.push(
+        el("button", {
+          type: "button",
+          class: "btn btn-danger btn-sm",
+          onClick: async () => {
+            try {
+              await api.request(`/api/scans/${s.id}/cancel`, { method: "POST" });
+              showToast("Cancellation requested.");
+              triggerLiveRefreshNow();
+            } catch (err) {
+              showToast(err.message, true);
+            }
+          },
+        }, "Cancel")
+      );
+
+      let progressBarWidth = "30%";
+      if (scanRunning) progressBarWidth = "100%";
+      else if (scanWaiting) progressBarWidth = "68%";
+
+      const timingNode = scanWaiting && s.next_resume_at
+        ? el("span", {
+            class: "status-pill status-warn",
+            "data-countdown-target": s.next_resume_at,
+          }, `Resuming in ${formatDurationSeconds(s.seconds_until_resume)}`)
+        : el("span", {
+            class: "muted small",
+            "data-elapsed-start": s.started_at || s.created_at,
+          }, `${formatDurationSeconds(s.elapsed_seconds)} elapsed`);
+
+      listWrap.appendChild(
+        el("div", { class: `live-scan-card ${scanRunning ? "is-running" : (scanWaiting ? "is-waiting" : "")}` }, [
+          el("div", { class: "live-scan-top" }, [
+            el("div", { style: "display:flex;align-items:center;gap:8px;flex-wrap:wrap" }, [
+              el("span", { class: "tag-pill" }, s.scan_mode.toUpperCase()),
+              statusPill(s.status),
+              timingNode,
+              s.files_per_minute > 0 ? el("span", { class: "muted small" }, `· ${s.files_per_minute} files/min`) : null,
+            ]),
+            el("div", { class: "button-row" }, actionBtns),
+          ]),
+          el("div", { class: "scan-progress-track" }, [
+            el("div", {
+              class: `scan-progress-fill ${scanRunning ? "is-running" : (scanWaiting ? "is-waiting" : "")}`,
+              style: `width:${progressBarWidth}`,
+            }),
+          ]),
+          el("div", { class: "small" }, s.progress_message),
+          el("div", { class: "live-scan-stats" }, [
+            el("span", {}, `Discovered: ${s.items_discovered}`),
+            el("span", {}, `Files: ${s.files_scanned}`),
+            el("span", {}, `Commits: ${s.commits_scanned}`),
+            el("span", {}, `New Secrets: ${s.findings_new}`),
+            el("span", {}, `Deduplicated: ${s.findings_deduplicated}`),
+            s.auto_resume_on_rate_limit
+              ? el("span", {}, `Auto-resume: attempt ${s.resume_attempts}/${s.max_resume_attempts}`)
+              : null,
+          ]),
+        ])
+      );
+    }
+    activeBody.appendChild(listWrap);
+  }
+  activeCard.appendChild(activeBody);
+  containerEl.appendChild(activeCard);
+
+  // 4. Split Panels: Real-Time Activity Stream + Live Discovered Findings
+  const termBox = el("div", { class: "live-terminal" });
+  const events = data.feed_events || [];
+  if (!events.length) {
+    termBox.appendChild(el("div", { class: "muted" }, "[idle] Waiting for scan events..."));
+  } else {
+    for (const ev of events) {
+      const lvl = ev.level || "info";
+      const tagMap = { info: "SCAN", finding: "HIT!", warn: "WAIT", success: "DONE", error: "ERR" };
+      termBox.appendChild(
+        el("div", { class: "live-log-row" }, [
+          el("span", { class: "live-log-ts" }, formatShortTime(ev.timestamp)),
+          el("span", { class: `live-log-tag ${lvl}` }, tagMap[lvl] || "INFO"),
+          el("span", {}, ev.message),
+        ])
+      );
+    }
+  }
+
+  const findingsWrap = el("div", { class: "live-findings-list" });
+  const recentFindings = data.recent_findings || [];
+  if (!recentFindings.length) {
+    findingsWrap.appendChild(el("p", { class: "muted small" }, "No redacted findings recorded yet."));
+  } else {
+    for (const f of recentFindings) {
+      findingsWrap.appendChild(
+        el(
+          "div",
+          {
+            class: `live-finding-item sev-${f.severity}`,
+            onClick: () => openFindingModal(f.id),
+          },
+          [
+            el("div", { class: "bar-meta" }, [
+              el("span", {}, [
+                el("span", { class: `sev-badge sev-${f.severity}`, style: "margin-right:6px" }, f.severity),
+                el("strong", {}, f.secret_category),
+              ]),
+              el("span", { class: "muted small" }, formatShortTime(f.last_seen_at)),
+            ]),
+            el("div", { class: "small" }, `${f.repository_full_name} → ${f.file_path}${f.line_number ? `:${f.line_number}` : ""}`),
+            el("div", { class: "preview-chip" }, f.redacted_preview),
+          ]
+        )
+      );
+    }
+  }
+
+  containerEl.appendChild(
+    el("div", { class: "two-col-grid" }, [
+      el("div", { class: "card" }, [
+        el("div", { class: "card-header" }, [
+          el("h3", {}, "Live Scanner Activity Stream"),
+          el("span", { class: "muted small" }, `${events.length} events`),
+        ]),
+        el("div", { class: "card-body" }, [termBox]),
+      ]),
+      el("div", { class: "card" }, [
+        el("div", { class: "card-header" }, [
+          el("h3", {}, "Live Redacted Findings Feed"),
+          el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => switchPage("findings") }, "All Findings →"),
+        ]),
+        el("div", { class: "card-body" }, [findingsWrap]),
+      ]),
+    ])
+  );
+
+  // 5. Recent Completed / Rate-Limited History
+  const recentCard = el("div", { class: "card" }, [
+    el("div", { class: "card-header" }, [
+      el("h3", {}, "Recent Finished & Paused Scans"),
+      el("button", { type: "button", class: "btn btn-ghost btn-sm", onClick: () => switchPage("scans") }, "Scan Queue →"),
+    ]),
+  ]);
+  const recentBody = el("div", { class: "card-body table-wrap" });
+  const recentScans = data.recent_scans || [];
+  if (!recentScans.length) {
+    recentBody.appendChild(el("p", { class: "muted small" }, "No completed scans yet."));
+  } else {
+    const tbl = el("table");
+    tbl.appendChild(
+      el("thead", {}, [
+        el("tr", {}, [
+          el("th", {}, "Mode"),
+          el("th", {}, "Status"),
+          el("th", {}, "Summary"),
+          el("th", {}, "Files / Commits"),
+          el("th", {}, "New / Dedup"),
+          el("th", {}, "Duration"),
+          el("th", {}, "Action"),
+        ]),
+      ])
+    );
+    const tbody = el("tbody");
+    for (const s of recentScans) {
+      const actionCell = s.status === "rate_limited"
+        ? el("button", {
+            type: "button",
+            class: "btn btn-secondary btn-sm",
+            onClick: async () => {
+              try {
+                await api.request(`/api/scans/${s.id}/resume`, { method: "POST" });
+                showToast("Resuming scan from checkpoint...");
+                triggerLiveRefreshNow();
+              } catch (err) {
+                showToast(err.message, true);
+              }
+            },
+          }, "Resume")
+        : el("span", { class: "muted small" }, formatDate(s.completed_at || s.created_at));
+      tbody.appendChild(
+        el("tr", {}, [
+          el("td", {}, s.scan_mode),
+          el("td", {}, [statusPill(s.status)]),
+          el("td", { class: "small" }, s.progress_message),
+          el("td", {}, `${s.files_scanned} / ${s.commits_scanned}`),
+          el("td", {}, `${s.findings_new} / ${s.findings_deduplicated}`),
+          el("td", {}, formatDurationSeconds(s.elapsed_seconds)),
+          el("td", {}, [actionCell]),
+        ])
+      );
+    }
+    tbl.appendChild(tbody);
+    recentBody.appendChild(tbl);
+  }
+  recentCard.appendChild(recentBody);
+  containerEl.appendChild(recentCard);
+
+  if (wasNearBottom) {
+    termBox.scrollTop = termBox.scrollHeight;
+  }
 }
 
 /* ==================== SCAN CENTER ==================== */
@@ -970,6 +1552,14 @@ function wireEvents() {
 
   document.querySelectorAll(".nav-item").forEach((btn) => {
     btn.addEventListener("click", () => switchPage(btn.dataset.page));
+  });
+
+  document.querySelectorAll("[data-overview-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => switchOverviewTab(btn.dataset.overviewTab));
+  });
+
+  document.getElementById("overview-popout-live-btn").addEventListener("click", () => {
+    switchPage("live");
   });
 
   document.getElementById("open-sidebar-btn").addEventListener("click", () => {

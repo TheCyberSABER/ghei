@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import hashlib
 import logging
 import re
@@ -39,7 +40,16 @@ from app.models.entities import (
     TargetType,
 )
 from app.notifications.notifier import NotificationDispatcher
-from app.schemas.scans import GlobalScanRequest, TargetedScanRequest
+from app.schemas.scans import (
+    GitHubRateLimitRead,
+    GlobalScanRequest,
+    LiveFindingItemRead,
+    LiveMonitorResponse,
+    LiveMonitorSummaryRead,
+    LiveScanItemRead,
+    ScanLiveEventRead,
+    TargetedScanRequest,
+)
 from app.services.settings_service import RuntimeConfig, SettingsService
 
 logger = logging.getLogger(__name__)
@@ -48,6 +58,59 @@ logger = logging.getLogger(__name__)
 _active_tasks: dict[str, asyncio.Task[None]] = {}
 _cancel_events: dict[str, asyncio.Event] = {}
 _resume_tasks: dict[str, asyncio.Task[None]] = {}
+_scan_clients: dict[str, GitHubClient] = {}
+_scan_events: dict[str, deque[dict[str, Any]]] = {}
+_global_feed_events: deque[dict[str, Any]] = deque(maxlen=50)
+_latest_github_rate_limit: dict[str, Any] = {
+    "remaining": None,
+    "limit": None,
+    "reset_at": None,
+    "updated_at": None,
+}
+
+
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt
+
+
+def _record_scan_event(scan_id: str, message: str, *, level: str = "info") -> None:
+    safe_msg = RedactionEngine.redact_text(message)[:320]
+    ts = _utcnow()
+    entry = {"timestamp": ts, "level": level, "message": safe_msg}
+    buf = _scan_events.get(scan_id)
+    if buf is None:
+        if len(_scan_events) >= 50:
+            oldest_key = next(iter(_scan_events))
+            _scan_events.pop(oldest_key, None)
+        buf = deque(maxlen=60)
+        _scan_events[scan_id] = buf
+    buf.append(entry)
+    _global_feed_events.append(
+        {
+            "scan_id": scan_id,
+            "timestamp": ts.isoformat(),
+            "level": level,
+            "message": safe_msg,
+        }
+    )
+
+
+def _record_rate_limit_snapshot(rate_state: Any) -> None:
+    if rate_state is None:
+        return
+    if rate_state.remaining is None and rate_state.limit is None and rate_state.reset_epoch is None:
+        return
+    reset_at = (
+        datetime.fromtimestamp(rate_state.reset_epoch, tz=timezone.utc)
+        if rate_state.reset_epoch is not None
+        else _latest_github_rate_limit.get("reset_at")
+    )
+    _latest_github_rate_limit["remaining"] = rate_state.remaining
+    _latest_github_rate_limit["limit"] = rate_state.limit
+    _latest_github_rate_limit["reset_at"] = reset_at
+    _latest_github_rate_limit["updated_at"] = _utcnow()
 
 _HIGH_PRIORITY_FILES = (
     ".env",
@@ -157,6 +220,7 @@ class ScanOrchestrator:
         )
         db.commit()
         db.refresh(scan)
+        _record_scan_event(scan.id, scan.progress_message, level="info")
         return scan
 
     def create_targeted_scan(
@@ -196,6 +260,7 @@ class ScanOrchestrator:
         )
         db.commit()
         db.refresh(scan)
+        _record_scan_event(scan.id, scan.progress_message, level="info")
         return scan
 
     def launch_background_scan(self, scan_id: str) -> None:
@@ -246,6 +311,7 @@ class ScanOrchestrator:
         )
         db.commit()
         db.refresh(scan)
+        _record_scan_event(scan.id, scan.progress_message, level="warn")
         return scan
 
     async def execute_scan(self, scan_id: str, cancel_event: asyncio.Event | None = None) -> None:
@@ -279,6 +345,7 @@ class ScanOrchestrator:
                 else "Initializing scan engine..."
             )
             db.commit()
+            _record_scan_event(scan.id, scan.progress_message, level="info")
 
             runtime_cfg = SettingsService.resolve_runtime_config(db, self.settings)
             rule_rows = db.scalars(select(DetectionRule).where(DetectionRule.enabled.is_(True))).all()
@@ -317,27 +384,32 @@ class ScanOrchestrator:
                 timeout_seconds=self.settings.github_request_timeout_seconds,
                 transport=self.github_transport,
             ) as client:
-                if scan_mode == ScanMode.GLOBAL.value:
-                    await self._run_global_discovery(
-                        scan_id=scan_id,
-                        client=client,
-                        engine=engine,
-                        notifier=notifier,
-                        runtime_cfg=runtime_cfg,
-                        config_snapshot=config_snapshot,
-                        cancel_event=cancel_event,
-                    )
-                else:
-                    await self._run_targeted_scan(
-                        scan_id=scan_id,
-                        client=client,
-                        engine=engine,
-                        notifier=notifier,
-                        runtime_cfg=runtime_cfg,
-                        config_snapshot=config_snapshot,
-                        target_ids=target_ids,
-                        cancel_event=cancel_event,
-                    )
+                _scan_clients[scan_id] = client
+                try:
+                    if scan_mode == ScanMode.GLOBAL.value:
+                        await self._run_global_discovery(
+                            scan_id=scan_id,
+                            client=client,
+                            engine=engine,
+                            notifier=notifier,
+                            runtime_cfg=runtime_cfg,
+                            config_snapshot=config_snapshot,
+                            cancel_event=cancel_event,
+                        )
+                    else:
+                        await self._run_targeted_scan(
+                            scan_id=scan_id,
+                            client=client,
+                            engine=engine,
+                            notifier=notifier,
+                            runtime_cfg=runtime_cfg,
+                            config_snapshot=config_snapshot,
+                            target_ids=target_ids,
+                            cancel_event=cancel_event,
+                        )
+                finally:
+                    _record_rate_limit_snapshot(client.last_rate_limit)
+                    _scan_clients.pop(scan_id, None)
 
             with self.session_factory() as db:
                 scan = db.get(Scan, scan_id)
@@ -352,6 +424,7 @@ class ScanOrchestrator:
                         f"{scan.findings_new} new findings ({scan.findings_deduplicated} deduplicated)"
                     )
                     db.commit()
+                    _record_scan_event(scan.id, scan.progress_message, level="success")
 
         except ScanCancelledError:
             with self.session_factory() as db:
@@ -361,6 +434,7 @@ class ScanOrchestrator:
                     scan.completed_at = _utcnow()
                     scan.progress_message = "Scan cancelled cleanly by operator"
                     db.commit()
+                    _record_scan_event(scan.id, scan.progress_message, level="warn")
 
         except GitHubRateLimitError as exc:
             scheduled_resume = False
@@ -388,6 +462,7 @@ class ScanOrchestrator:
                             f"(attempt {scan.resume_attempts + 1}/{scan.max_resume_attempts})"
                         )
                         db.commit()
+                        _record_scan_event(scan.id, scan.progress_message, level="warn")
                         self._schedule_rate_limit_resume(scan_id, target_dt)
                         scheduled_resume = True
                     else:
@@ -404,6 +479,7 @@ class ScanOrchestrator:
                         )
                     if not scheduled_resume:
                         db.commit()
+                        _record_scan_event(scan.id, scan.progress_message, level="warn")
 
         except (GitHubAPIError, Exception) as exc:
             logger.exception("Scan %s failed cleanly", scan_id)
@@ -415,6 +491,7 @@ class ScanOrchestrator:
                     scan.error_message = RedactionEngine.redact_text(str(exc))[:1000]
                     scan.progress_message = "Scan failed; see sanitized error message"
                     db.commit()
+                    _record_scan_event(scan.id, scan.progress_message, level="error")
 
     def _check_cancelled(self, scan_id: str, cancel_event: asyncio.Event | None) -> None:
         if cancel_event is not None and cancel_event.is_set():
@@ -425,6 +502,9 @@ class ScanOrchestrator:
                 raise ScanCancelledError()
 
     def _update_progress(self, scan_id: str, message: str, **counters: int) -> None:
+        client = _scan_clients.get(scan_id)
+        if client is not None:
+            _record_rate_limit_snapshot(client.last_rate_limit)
         with self.session_factory() as db:
             scan = db.get(Scan, scan_id)
             if scan is None:
@@ -433,6 +513,8 @@ class ScanOrchestrator:
             for field_name, delta in counters.items():
                 setattr(scan, field_name, int(getattr(scan, field_name) or 0) + delta)
             db.commit()
+        level = "finding" if counters.get("findings_new") else "info"
+        _record_scan_event(scan_id, message, level=level)
 
     def _upsert_checkpoint(
         self,
@@ -1186,6 +1268,7 @@ class ScanOrchestrator:
         )
         db.commit()
         db.refresh(scan)
+        _record_scan_event(scan.id, scan.progress_message, level="info")
         return scan
 
     def resume_pending_rate_limit_scans(self) -> int:
@@ -1212,6 +1295,160 @@ class ScanOrchestrator:
                 scheduled += 1
             db.commit()
         return scheduled
+
+    @staticmethod
+    def _to_live_scan_item(scan: Scan, now: datetime) -> LiveScanItemRead:
+        started = _as_utc(scan.started_at) or _as_utc(scan.created_at) or now
+        end_ref = _as_utc(scan.completed_at) or now
+        elapsed = max(0.0, (end_ref - started).total_seconds())
+        files_per_min = (
+            round((scan.files_scanned / elapsed) * 60.0, 1)
+            if elapsed >= 1.0 and scan.files_scanned > 0
+            else 0.0
+        )
+
+        next_res = _as_utc(scan.next_resume_at)
+        secs_until_resume = None
+        if scan.status == ScanStatus.WAITING_RATE_LIMIT.value and next_res is not None:
+            secs_until_resume = max(0, int((next_res - now).total_seconds()))
+
+        buf = list(_scan_events.get(scan.id) or [])
+        if buf:
+            events = [
+                ScanLiveEventRead(
+                    timestamp=item["timestamp"],
+                    level=item["level"],
+                    message=item["message"],
+                )
+                for item in buf[-25:]
+            ]
+        else:
+            events = [
+                ScanLiveEventRead(
+                    timestamp=started,
+                    level=(
+                        "warn"
+                        if scan.status in ("failed", "rate_limited", "waiting_rate_limit", "cancelled")
+                        else "info"
+                    ),
+                    message=scan.progress_message,
+                )
+            ]
+
+        return LiveScanItemRead(
+            id=scan.id,
+            scan_mode=scan.scan_mode,
+            status=scan.status,
+            progress_message=scan.progress_message,
+            items_discovered=scan.items_discovered,
+            files_scanned=scan.files_scanned,
+            commits_scanned=scan.commits_scanned,
+            findings_new=scan.findings_new,
+            findings_deduplicated=scan.findings_deduplicated,
+            error_message=scan.error_message,
+            auto_resume_on_rate_limit=scan.auto_resume_on_rate_limit,
+            rate_limit_reset_at=_as_utc(scan.rate_limit_reset_at),
+            next_resume_at=next_res,
+            seconds_until_resume=secs_until_resume,
+            resume_attempts=scan.resume_attempts,
+            max_resume_attempts=scan.max_resume_attempts,
+            elapsed_seconds=round(elapsed, 1),
+            files_per_minute=files_per_min,
+            created_at=_as_utc(scan.created_at) or now,
+            started_at=_as_utc(scan.started_at),
+            completed_at=_as_utc(scan.completed_at),
+            events=events,
+        )
+
+    @classmethod
+    def get_live_monitor_snapshot(
+        cls,
+        db: Session,
+        *,
+        recent_limit: int = 8,
+        findings_limit: int = 12,
+    ) -> LiveMonitorResponse:
+        """Build real-time live scan monitor payload combining DB telemetry, event logs, and rate limits."""
+        now = _utcnow()
+        active_statuses = [
+            ScanStatus.RUNNING.value,
+            ScanStatus.QUEUED.value,
+            ScanStatus.WAITING_RATE_LIMIT.value,
+        ]
+        active_rows = db.scalars(
+            select(Scan).where(Scan.status.in_(active_statuses)).order_by(Scan.created_at.asc())
+        ).all()
+        recent_rows = db.scalars(
+            select(Scan)
+            .where(Scan.status.notin_(active_statuses))
+            .order_by(Scan.created_at.desc())
+            .limit(recent_limit)
+        ).all()
+        finding_rows = db.scalars(
+            select(Finding).order_by(Finding.last_seen_at.desc()).limit(findings_limit)
+        ).all()
+
+        active_items = [cls._to_live_scan_item(s, now) for s in active_rows]
+        recent_items = [cls._to_live_scan_item(s, now) for s in recent_rows]
+
+        running_count = sum(1 for s in active_rows if s.status == ScanStatus.RUNNING.value)
+        queued_count = sum(1 for s in active_rows if s.status == ScanStatus.QUEUED.value)
+        waiting_count = sum(1 for s in active_rows if s.status == ScanStatus.WAITING_RATE_LIMIT.value)
+
+        feed_events = list(_global_feed_events)[-30:]
+        if not feed_events:
+            for s in [*active_items, *recent_items[:4]]:
+                ts = (s.completed_at or s.started_at or s.created_at).isoformat()
+                feed_events.append(
+                    {
+                        "scan_id": s.id,
+                        "timestamp": ts,
+                        "level": (
+                            "warn"
+                            if s.status in ("failed", "rate_limited", "waiting_rate_limit")
+                            else "info"
+                        ),
+                        "message": f"[{s.scan_mode}] {s.progress_message}",
+                    }
+                )
+
+        return LiveMonitorResponse(
+            server_time=now,
+            summary=LiveMonitorSummaryRead(
+                active_count=len(active_rows),
+                running_count=running_count,
+                queued_count=queued_count,
+                waiting_rate_limit_count=waiting_count,
+                active_items_discovered=sum(s.items_discovered for s in active_rows),
+                active_files_scanned=sum(s.files_scanned for s in active_rows),
+                active_commits_scanned=sum(s.commits_scanned for s in active_rows),
+                active_findings_new=sum(s.findings_new for s in active_rows),
+            ),
+            github_rate_limit=GitHubRateLimitRead(
+                remaining=_latest_github_rate_limit.get("remaining"),
+                limit=_latest_github_rate_limit.get("limit"),
+                reset_at=_latest_github_rate_limit.get("reset_at"),
+                updated_at=_latest_github_rate_limit.get("updated_at"),
+            ),
+            active_scans=active_items,
+            recent_scans=recent_items,
+            recent_findings=[
+                LiveFindingItemRead(
+                    id=f.id,
+                    severity=f.severity,
+                    risk_score=f.risk_score,
+                    secret_category=f.secret_category,
+                    repository_full_name=f.repository_full_name,
+                    file_path=f.file_path,
+                    line_number=f.line_number,
+                    redacted_preview=f.redacted_preview,
+                    status=f.status,
+                    last_seen_at=_as_utc(f.last_seen_at) or now,
+                )
+                for f in finding_rows
+            ],
+            feed_events=feed_events,
+        )
 
 
 async def shutdown_background_tasks() -> None:

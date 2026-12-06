@@ -60,6 +60,13 @@
 
       <nav class="nav-links" id="nav-links">
         <button type="button" class="nav-item active" data-page="overview">Overview</button>
+        <button type="button" class="nav-item nav-item-live" data-page="live">
+          <span style="display:inline-flex;align-items:center;gap:8px;">
+            <span id="sidebar-live-dot" class="live-dot idle"></span>
+            <span>Live Monitor</span>
+          </span>
+          <span id="sidebar-live-badge" class="live-nav-badge hidden">0</span>
+        </button>
         <button type="button" class="nav-item" data-page="scans">Scan Center</button>
         <button type="button" class="nav-item" data-page="findings">Findings</button>
         <button type="button" class="nav-item" data-page="targets">Targets</button>
@@ -94,39 +101,67 @@
       <main class="content">
         <!-- OVERVIEW PAGE -->
         <section id="page-overview" class="page active">
-          <div class="kpi-grid" id="overview-kpis"></div>
+          <div class="overview-toolbar">
+            <div class="subtab-bar" role="tablist" aria-label="Overview views">
+              <button type="button" class="subtab-btn active" data-overview-tab="summary" role="tab" aria-selected="true">
+                Overview Summary
+              </button>
+              <button type="button" class="subtab-btn" data-overview-tab="live" role="tab" aria-selected="false">
+                <span id="overview-live-dot" class="live-dot idle"></span>
+                <span>Live Scanning</span>
+                <span id="overview-live-badge" class="live-nav-badge hidden">0</span>
+              </button>
+            </div>
+            <button id="overview-popout-live-btn" class="btn btn-ghost btn-sm" type="button">
+              Open Full Live Monitor Tab →
+            </button>
+          </div>
 
-          <div class="two-col-grid">
-            <div class="card">
-              <div class="card-header">
-                <h3>Severity &amp; Category Breakdown</h3>
+          <div id="overview-pane-summary" class="overview-pane active">
+            <div id="overview-live-banner" class="live-banner-strip hidden"></div>
+            <div class="kpi-grid" id="overview-kpis"></div>
+
+            <div class="two-col-grid">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Severity &amp; Category Breakdown</h3>
+                </div>
+                <div id="overview-breakdowns" class="card-body"></div>
               </div>
-              <div id="overview-breakdowns" class="card-body"></div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h3>High-Priority Dashboard Alerts</h3>
+                </div>
+                <div id="overview-alerts" class="card-body"></div>
+              </div>
             </div>
 
-            <div class="card">
-              <div class="card-header">
-                <h3>High-Priority Dashboard Alerts</h3>
+            <div class="two-col-grid">
+              <div class="card">
+                <div class="card-header">
+                  <h3>Recent On-Demand Scans</h3>
+                </div>
+                <div id="overview-recent-scans" class="card-body table-wrap"></div>
               </div>
-              <div id="overview-alerts" class="card-body"></div>
+
+              <div class="card">
+                <div class="card-header">
+                  <h3>Documented GitHub API Limitations</h3>
+                </div>
+                <div id="overview-limitations" class="card-body"></div>
+              </div>
             </div>
           </div>
 
-          <div class="two-col-grid">
-            <div class="card">
-              <div class="card-header">
-                <h3>Recent On-Demand Scans</h3>
-              </div>
-              <div id="overview-recent-scans" class="card-body table-wrap"></div>
-            </div>
-
-            <div class="card">
-              <div class="card-header">
-                <h3>Documented GitHub API Limitations</h3>
-              </div>
-              <div id="overview-limitations" class="card-body"></div>
-            </div>
+          <div id="overview-pane-live" class="overview-pane">
+            <div id="overview-live-root" class="live-monitor-root"></div>
           </div>
+        </section>
+
+        <!-- LIVE MONITOR PAGE -->
+        <section id="page-live" class="page">
+          <div id="live-page-root" class="live-monitor-root"></div>
         </section>
 
         <!-- SCAN CENTER PAGE -->

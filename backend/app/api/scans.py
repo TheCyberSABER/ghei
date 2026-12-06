@@ -10,7 +10,7 @@ from app.api.deps import get_scan_orchestrator
 from app.core.security import AuthenticatedPrincipal, get_current_principal
 from app.database.session import get_db
 from app.models.entities import Scan, ScanStatus
-from app.schemas.scans import GlobalScanRequest, ScanRead, TargetedScanRequest
+from app.schemas.scans import GlobalScanRequest, LiveMonitorResponse, ScanRead, TargetedScanRequest
 from app.services.scan_service import ScanOrchestrator
 
 router = APIRouter(prefix="/api/scans", tags=["scans"])
@@ -72,6 +72,20 @@ def list_scans(
         stmt = stmt.where(Scan.status == scan_status.strip().lower())
     rows = db.scalars(stmt.order_by(Scan.created_at.desc()).limit(limit).offset(offset)).all()
     return [ScanRead.model_validate(row) for row in rows]
+
+
+@router.get("/live", response_model=LiveMonitorResponse, summary="Get real-time live scan telemetry, event feed, and rate-limit quota")
+def get_live_scans(
+    recent_limit: int = Query(default=8, ge=1, le=30),
+    findings_limit: int = Query(default=12, ge=1, le=50),
+    db: Session = Depends(get_db),
+    _principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> LiveMonitorResponse:
+    return ScanOrchestrator.get_live_monitor_snapshot(
+        db,
+        recent_limit=recent_limit,
+        findings_limit=findings_limit,
+    )
 
 
 @router.get("/{scan_id}", response_model=ScanRead, summary="Get scan status and progress")
