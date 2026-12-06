@@ -96,13 +96,16 @@ def test_placeholder_values_filtered_and_risk_downgraded():
         'JWT_SECRET="changeme_placeholder_secret_value"',
         'DB_PASSWORD="your_password_here_12345"',
         'SESSION_SECRET="aaaaaaaaaaaaaaaaaaaaaaaa"',
+        'GHEI_DATABASE_URL="postgresql+psycopg://ghei_user:REPLACE_DB_PASSWORD@postgres:5432/ghei"',
+        'DEV_DB="postgres://devuser:password@localhost:5432/devdb"',
     ])
-    filtered = engine.scan_file(file_path="docs/README.md", content=content, use_gitleaks=False)
+    assert PlaceholderFilter.is_test_or_doc_path(".env.example") is True
+    filtered = engine.scan_file(file_path=".env.example", content=content, use_gitleaks=False)
     assert filtered == []
 
     # When evaluated explicitly for risk scoring, placeholders must be INFORMATIONAL/LOW
     permissive_engine = _load_default_engine(include_placeholders=True)
-    candidates = permissive_engine.scan_file(file_path="docs/README.md", content=content, use_gitleaks=False)
+    candidates = permissive_engine.scan_file(file_path=".env.example", content=content, use_gitleaks=False)
     for cand in candidates:
         assessment = RiskAssessmentEngine.assess(cand)
         assert assessment.severity in ("INFORMATIONAL", "LOW")

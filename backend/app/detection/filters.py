@@ -36,7 +36,8 @@ _IGNORED_DIR_PARTS = frozenset({
 
 _TEST_DOC_PATH_RE = re.compile(
     r"(?i)(?:^|/)(?:tests?|__tests__|specs?|fixtures?|mocks?|examples?|samples?|docs?)(?:/|$)|"
-    r"(?:_test\.py$|^test_[^/]+\.py$|\.spec\.[jt]sx?$|\.test\.[jt]sx?$|\.md$|\.rst$)"
+    r"(?:_test\.py$|^test_[^/]+\.py$|\.spec\.[jt]sx?$|\.test\.[jt]sx?$|\.md$|\.rst$|"
+    r"\.env\.(?:example|sample|template)$|\.(?:example|sample|template)\.)"
 )
 
 _KNOWN_DOC_PLACEHOLDERS = frozenset({
@@ -76,8 +77,12 @@ _PLACEHOLDER_SUBSTRINGS = (
     "sample_key",
     "sample_token",
     "insert_here",
+    "insert_",
     "replace_with",
     "replace-with",
+    "replace_",
+    "replace-",
+    "change_this",
     "redacted",
     "masked",
     "not_a_real",
@@ -121,6 +126,14 @@ class PlaceholderFilter:
 
         if _TEMPLATE_VALUE_RE.search(cleaned):
             return True, "template_or_env_reference"
+
+        # If value is a connection URI, inspect embedded password token directly too
+        if "://" in cleaned and "@" in cleaned:
+            uri_pw_match = re.search(r"://[^:/@\s]+:([^/@\s]+)@", cleaned)
+            if uri_pw_match:
+                uri_pw = uri_pw_match.group(1).strip().lower()
+                if uri_pw in ("password", "passwd", "pass", "secret", "changeme", "postgres", "root", "admin"):
+                    return True, f"placeholder_uri_password:{uri_pw}"
 
         lower = cleaned.lower()
         for marker in _PLACEHOLDER_SUBSTRINGS:
