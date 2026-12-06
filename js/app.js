@@ -87,6 +87,7 @@ function switchPage(pageName) {
     scans: "Scan Center",
     findings: "Findings",
     targets: "Targets",
+    bounties: "Bug Bounty Scopes",
     settings: "Settings",
     reports: "Reports",
   };
@@ -125,6 +126,7 @@ async function loadPage(pageName) {
     else if (pageName === "scans") await loadScanCenter();
     else if (pageName === "findings") await loadFindings();
     else if (pageName === "targets") await loadTargets();
+    else if (pageName === "bounties") await loadBounties();
     else if (pageName === "settings") await loadSettings();
     else if (pageName === "reports") await loadReports();
   } catch (err) {
@@ -619,6 +621,174 @@ async function loadTargets() {
   wrap.appendChild(table);
 }
 
+/* ==================== BUG BOUNTY SCOPES ==================== */
+function safeExternalUrl(raw) {
+  if (!raw || typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.startsWith("https://") || trimmed.startsWith("http://") ? trimmed : null;
+}
+
+function getSelectedBountyAssetIds() {
+  return Array.from(document.querySelectorAll('input[name="bounty-asset-select"]:checked')).map((el) => el.value);
+}
+
+function buildBountyScanOptions() {
+  return {
+    scan_commits: document.getElementById("bounty-scan-commits").checked,
+    max_files_per_repo: Number(document.getElementById("bounty-scan-max-files").value || 40),
+    max_commits_per_repo: 10,
+    auto_resume_on_rate_limit: document.getElementById("bounty-scan-auto-resume").checked,
+    max_resume_attempts: 3,
+  };
+}
+
+async function loadBounties() {
+  const platFilter = document.getElementById("bounty-filter-platform");
+  const currentPlatVal = platFilter.value;
+
+  const params = new URLSearchParams();
+  if (currentPlatVal) params.set("platform", currentPlatVal);
+  const tType = document.getElementById("bounty-filter-type").value;
+  if (tType) params.set("target_type", tType);
+  const q = document.getElementById("bounty-filter-search").value.trim();
+  if (q) params.set("search", q);
+  if (document.getElementById("bounty-filter-bounty-only").checked) params.set("bounty_only", "true");
+  if (document.getElementById("bounty-filter-open-only").checked) params.set("open_only", "true");
+  params.set("limit", document.getElementById("bounty-filter-limit").value || "50");
+
+  const [platforms, assetsResp] = await Promise.all([
+    api.request("/api/bounties/platforms"),
+    api.request(`/api/bounties/assets?${params.toString()}`),
+  ]);
+
+  const statsEl = document.getElementById("bounty-platform-stats");
+  clear(statsEl);
+  for (const p of platforms) {
+    statsEl.appendChild(
+      el("div", { class: "setting-status-item" }, [
+        el("div", { class: "muted" }, p.display_name),
+        el("div", { class: "small" }, `${p.assets_count} GitHub targets · ${p.programs_count} programs`),
+        el("div", { class: "muted small" }, p.last_synced_at ? `Synced: ${formatDate(p.last_synced_at)}` : "Not synced yet"),
+      ])
+    );
+  }
+
+  // Keep platform dropdown synced with any custom imported platforms
+  clear(platFilter);
+  platFilter.appendChild(el("option", { value: "" }, "All Platforms"));
+  for (const p of platforms) {
+    const opt = el("option", { value: p.platform }, `${p.display_name} (${p.assets_count})`);
+    if (p.platform === currentPlatVal) opt.selected = true;
+    platFilter.appendChild(opt);
+  }
+
+  document.getElementById("bounty-assets-summary").textContent =
+    `Showing ${assetsResp.items.length} of ${assetsResp.total} in-scope GitHub targets`;
+
+  const wrap = document.getElementById("bounty-assets-table-wrap");
+  clear(wrap);
+  if (!assetsResp.items.length) {
+    wrap.appendChild(
+      el(
+        "p",
+        { class: "muted small" },
+        "No matching in-scope bug bounty GitHub targets cached yet. Click \"Sync Bug Bounty Scopes\" or import a custom program above."
+      )
+    );
+    return;
+  }
+
+  const table = el("table");
+  table.appendChild(
+    el("thead", {}, [
+      el("tr", {}, [
+        el("th", {}, "Sel"),
+        el("th", {}, "Platform"),
+        el("th", {}, "Program"),
+        el("th", {}, "GitHub Scope Target"),
+        el("th", {}, "Bounty / State"),
+        el("th", {}, "Target Status"),
+        el("th", {}, "Actions"),
+      ]),
+    ])
+  );
+  const tbody = el("tbody");
+  for (const a of assetsResp.items) {
+    const cb = el("input", { type: "checkbox", name: "bounty-asset-select", value: a.id });
+    const progHref = safeExternalUrl(a.program_url);
+    const progNode = progHref
+      ? el("a", { href: progHref, target: "_blank", rel: "noopener noreferrer" }, a.program_name)
+      : el("strong", {}, a.program_name);
+
+    const ghHref = `https://github.com/${a.identifier}`;
+    const targetLink = el("a", { href: ghHref, target: "_blank", rel: "noopener noreferrer", class: "mono small" }, a.identifier);
+
+    const importBtn = el("button", {
+      type: "button",
+      class: "btn btn-secondary btn-sm",
+      onClick: async () => {
+        try {
+          const res = await api.request("/api/bounties/import-targets", {
+            method: "POST",
+            body: { asset_ids: [a.id] },
+          });
+          showToast(res.targets_created ? `Imported ${a.identifier} into Targets.` : `Linked ${a.identifier} to existing Target.`);
+          await loadBounties();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+    }, a.target_id ? "Synced" : "Import");
+
+    const scanBtn = el("button", {
+      type: "button",
+      class: "btn btn-primary btn-sm",
+      onClick: async () => {
+        try {
+          await api.request("/api/bounties/scan", {
+            method: "POST",
+            body: {
+              asset_ids: [a.id],
+              ...buildBountyScanOptions(),
+            },
+          });
+          showToast(`Authorized scan started for ${a.identifier} (${a.program_name}).`);
+          switchPage("scans");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      },
+    }, "Scan");
+
+    const bountyLabel = a.offers_bounties && a.eligible_for_bounty
+      ? (a.max_severity ? `Bounty · ${a.max_severity}` : (a.max_bounty ? `Bounty (${a.max_bounty})` : "Bounty"))
+      : "VDP / Non-paid";
+
+    tbody.appendChild(
+      el("tr", {}, [
+        el("td", {}, [cb]),
+        el("td", {}, [el("span", { class: "tag-pill" }, a.platform)]),
+        el("td", {}, [
+          progNode,
+          a.instruction ? el("div", { class: "muted small" }, a.instruction.slice(0, 120)) : null,
+        ]),
+        el("td", {}, [
+          el("span", { class: "status-pill status-neutral", style: "margin-right:6px" }, a.target_type),
+          targetLink,
+        ]),
+        el("td", {}, [
+          el("div", { class: "small" }, bountyLabel),
+          el("div", { class: "muted small" }, a.submission_state),
+        ]),
+        el("td", {}, [statusPill(a.target_id ? "enabled" : "queued")]),
+        el("td", { class: "button-row" }, [scanBtn, importBtn]),
+      ])
+    );
+  }
+  table.appendChild(tbody);
+  wrap.appendChild(table);
+}
+
 /* ==================== SETTINGS ==================== */
 async function loadSettings() {
   const [cfg, rules] = await Promise.all([
@@ -911,6 +1081,141 @@ function wireEvents() {
       document.getElementById("target-allow-private").checked = false;
       showToast("Target added.");
       await loadTargets();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("bounty-sync-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const platforms = Array.from(document.querySelectorAll('input[name="bounty-sync-platform"]:checked')).map((i) => i.value);
+    const customFeedUrl = document.getElementById("bounty-custom-feed-url").value.trim() || null;
+    if (!platforms.length && !customFeedUrl) {
+      showToast("Select at least one bug bounty platform or enter a custom scope URL.", true);
+      return;
+    }
+    const syncBtn = document.getElementById("bounty-sync-btn");
+    syncBtn.disabled = true;
+    syncBtn.textContent = "Syncing Scopes...";
+    try {
+      const res = await api.request("/api/bounties/sync", {
+        method: "POST",
+        body: {
+          platforms,
+          custom_feed_url: customFeedUrl,
+          custom_platform: document.getElementById("bounty-custom-feed-platform").value.trim() || "custom",
+          custom_program_name: document.getElementById("bounty-custom-feed-name").value.trim() || null,
+        },
+      });
+      const errSuffix = res.errors && res.errors.length ? ` (${res.errors.length} feed error(s))` : "";
+      showToast(
+        `Synced ${res.platforms_synced.join(", ") || "0"}: ${res.assets_upserted} GitHub targets across ${res.programs_with_github} programs${errSuffix}.`,
+        Boolean(res.errors && res.errors.length && !res.assets_upserted)
+      );
+      await loadBounties();
+    } catch (err) {
+      showToast(err.message, true);
+    } finally {
+      syncBtn.disabled = false;
+      syncBtn.textContent = "Sync Bug Bounty Scopes";
+    }
+  });
+
+  document.getElementById("bounty-custom-import-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api.request("/api/bounties/import-custom", {
+        method: "POST",
+        body: {
+          platform: document.getElementById("custom-bounty-platform").value.trim() || "custom",
+          program_name: document.getElementById("custom-bounty-name").value.trim(),
+          program_url: document.getElementById("custom-bounty-url").value.trim() || null,
+          max_bounty: document.getElementById("custom-bounty-max").value.trim() || null,
+          offers_bounties: document.getElementById("custom-bounty-offers").checked,
+          scope_text: document.getElementById("custom-bounty-scope").value,
+        },
+      });
+      document.getElementById("custom-bounty-scope").value = "";
+      document.getElementById("custom-bounty-name").value = "";
+      document.getElementById("custom-bounty-url").value = "";
+      document.getElementById("custom-bounty-max").value = "";
+      showToast(`Imported ${res.assets_extracted} GitHub scope target(s) for ${res.program.name}.`);
+      await loadBounties();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("bounty-filter-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    loadBounties();
+  });
+
+  document.getElementById("bounty-select-visible-btn").addEventListener("click", () => {
+    const boxes = Array.from(document.querySelectorAll('input[name="bounty-asset-select"]'));
+    const allChecked = boxes.length > 0 && boxes.every((b) => b.checked);
+    boxes.forEach((b) => {
+      b.checked = !allChecked;
+    });
+  });
+
+  document.getElementById("bounty-import-selected-btn").addEventListener("click", async () => {
+    const ids = getSelectedBountyAssetIds();
+    if (!ids.length) {
+      showToast("Select at least one in-scope GitHub target first.", true);
+      return;
+    }
+    try {
+      const res = await api.request("/api/bounties/import-targets", {
+        method: "POST",
+        body: { asset_ids: ids },
+      });
+      showToast(`Imported ${res.targets_created} new target(s) (${res.targets_existing} already present).`);
+      await loadBounties();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("bounty-scan-selected-btn").addEventListener("click", async () => {
+    const ids = getSelectedBountyAssetIds();
+    if (!ids.length) {
+      showToast("Select at least one target checkbox or use Scan Top 10 Filtered.", true);
+      return;
+    }
+    if (ids.length > 50) {
+      showToast("Select at most 50 targets per scan batch.", true);
+      return;
+    }
+    try {
+      await api.request("/api/bounties/scan", {
+        method: "POST",
+        body: {
+          asset_ids: ids,
+          ...buildBountyScanOptions(),
+        },
+      });
+      showToast(`Started scan across ${ids.length} bug bounty target(s).`);
+      switchPage("scans");
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById("bounty-scan-top-btn").addEventListener("click", async () => {
+    try {
+      const scan = await api.request("/api/bounties/scan", {
+        method: "POST",
+        body: {
+          platform: document.getElementById("bounty-filter-platform").value || null,
+          bounty_only: document.getElementById("bounty-filter-bounty-only").checked,
+          open_only: document.getElementById("bounty-filter-open-only").checked,
+          limit: 10,
+          ...buildBountyScanOptions(),
+        },
+      });
+      showToast(`Started authorized scan (${scan.id.slice(0, 8)}) for top matching bug bounty targets.`);
+      switchPage("scans");
     } catch (err) {
       showToast(err.message, true);
     }
